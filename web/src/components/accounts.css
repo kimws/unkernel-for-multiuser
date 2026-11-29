@@ -115,7 +115,7 @@
 	color: var(--color-fg);
 }
 .account-error { color: var(--color-fg); border-inline-start: 3px solid var(--color-danger, #e5484d); padding-inline-start: 8px; }
-.account-signout-backup {
+.account-logout-backup {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;

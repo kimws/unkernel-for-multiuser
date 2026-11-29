@@ -1050,7 +1050,7 @@ export function start(account?: AccountDisk): AccountRuntime {
 	 * held, Suspend turns the hold into the stop.
 	 */
 	KW.suspend = async ({ hold = false } = {}) => {
-		if (account) throw new Error("Account desktops are powered off at sign-out. Only their disks are saved.");
+		if (account) throw new Error("Account desktops are powered off at logout. Only their disks are saved.");
 		if (holdState) {
 			const h = holdState;
 			await stopHeld();
@@ -1317,7 +1317,7 @@ export function start(account?: AccountDisk): AccountRuntime {
 	/** The user stayed on the page: offer Pause, for a moment; doing nothing keeps it running. */
 	function leaveStayed() {
 		if (account) {
-			ui.toast("Sign out to power off Linux and save the account disk.");
+			ui.toast("Log out to power off Linux and save the account disk.");
 			return;
 		}
 		if (!facts().running || pause.state !== "idle") return; // stopped, or a suspend already runs

@@ -43,7 +43,7 @@ When self-hosting upstream `pithings/unkernel` directly on your own Ubuntu/Linux
 
 - **Account lifecycle**: Sign up, sign in, session cookies, and a built-in `admin` account with mandatory first-login password change.
 - **Clearly separated actions** in both the Account menu and the top-bar Control Center:
-  - **Sign out**: lets you choose **Save image and sign out** (flushes open interactive shells and filesystem buffers, powers off Linux cleanly, uploads the latest disk image with live progress, and signs out), **Sign out without saving** (2-step confirmation to stop immediately without uploading), or **Download disk image (`.kwsparse.gz`)** for a local backup before signing out.
+  - **Log out**: lets you choose **Save & log out** (flushes open interactive shells and filesystem buffers, powers off Linux cleanly, uploads the latest disk image with live progress, and logs out), **Log out without saving** (2-step confirmation to stop immediately without uploading), or **Download disk image (`.kwsparse.gz`)** for a local backup before logging out.
   - **Change password**: dedicated dialog that updates the password and invalidates other active sessions.
   - **Delete account**: verifies the current password on the server *before* stopping the running Linux VM, then permanently removes the account, sessions, and stored disk image.
   - **Users and data disks (admin)**: inspects registered users and their disk metadata (file name, compressed size, capacity, revision, and last saved timestamp).
@@ -51,10 +51,10 @@ When self-hosting upstream `pithings/unkernel` directly on your own Ubuntu/Linux
 #### 3. Reliable Server-Backed Persistent Disks
 
 - **Isolated per-user storage**: Each account gets its own writable ext4 overlay disk stored as a sparse gzip archive (`.kwsparse.gz`) under `~/.local/state/unkernel-multiuser` (configurable).
-- **No lost shell history or uncommitted writes on sign-out**: Sends `SIGHUP` to interactive shells and runs `sync` before `/usr/local/sbin/poweroff` so `~/.bash_history` and recently edited files are flushed into the disk image before upload.
+- **No lost shell history or uncommitted writes on logout**: Sends `SIGHUP` to interactive shells and runs `sync` before `/usr/local/sbin/poweroff` so `~/.bash_history` and recently edited files are flushed into the disk image before upload.
 - **No `412` revision lockouts after dropped connections**: Uses `X-Unkernel-Next-Revision` for idempotent disk uploads, so retrying an upload whose previous response was lost never leaves the client stuck.
 - **Large disks behind reverse proxies**: Automatically switches to **24 MiB chunked uploads** when a disk archive exceeds single-request proxy limits (such as Cloudflare Tunnel's 100 MB limit).
-- **Smart checkpoints & tab-close guard**: Tracks actual disk writes (`writeSeq`) to skip redundant idle uploads, flushes on tab hide (`visibilitychange`), and keeps `beforeunload` active until the final sign-out upload completes.
+- **Smart checkpoints & tab-close guard**: Tracks actual disk writes (`writeSeq`) to skip redundant idle uploads, flushes on tab hide (`visibilitychange`), and keeps `beforeunload` active until the final logout upload completes.
 
 #### 4. Host Deployment & HTTPS Reverse-Proxy Support
 
@@ -132,7 +132,7 @@ Built on **[unkernel](https://github.com/pithings/unkernel)** by [Pooya Parsa](h
 
 - **계정 수명 주기**: 회원가입, 로그인, 세션 쿠키 관리, 최초 로그인 시 비밀번호 변경이 강제되는 기본 관리자(`admin`) 계정을 제공합니다.
 - **명확히 분리된 계정 UI** (우측 상단 계정 메뉴 및 상단 바 Control Center):
-  - **Sign out (로그아웃)**: **Save image and sign out**(대화형 셸과 파일시스템 버퍼를 플러시하고 리눅스를 정상 종료한 뒤 최신 디스크 이미지를 실시간 진행률과 함께 서버에 업로드하고 로그아웃), **Sign out without saving**(2단계 확인 후 저장 없이 즉시 로그아웃), 그리고 로그아웃 전 로컬 `.kwsparse.gz` 디스크 이미지 다운로드 기능을 제공합니다.
+  - **Log out (로그아웃)**: **Save & log out**(대화형 셸과 파일시스템 버퍼를 플러시하고 리눅스를 정상 종료한 뒤 최신 디스크 이미지를 실시간 진행률과 함께 서버에 업로드하고 로그아웃), **Log out without saving**(2단계 확인 후 저장 없이 즉시 로그아웃), 그리고 로그아웃 전 로컬 `.kwsparse.gz` 디스크 이미지 다운로드 기능을 제공합니다.
   - **Change password (패스워드 변경)**: 전용 대화상자에서 비밀번호를 변경하고, 해당 계정의 다른 활성 세션을 모두 만료합니다.
   - **Delete account (사용자 삭제)**: 실행 중인 리눅스 VM을 멈추기 **전에** 서버에서 현재 비밀번호를 먼저 검증한 뒤 계정·세션·저장된 디스크 이미지를 영구 삭제합니다.
   - **Users and data disks (관리자 패널)**: 등록된 모든 사용자와 디스크 메타데이터(파일명, 압축 크기, 디스크 용량, 리비전, 최종 저장 시각)를 조회합니다.

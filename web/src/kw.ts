@@ -84,7 +84,7 @@ export interface KWGlobal {
 	/** The account service owns this page's disk. */
 	accountManaged?: boolean;
 	/** Open a specific view in the multiuser Account panel (e.g. from Control Center). */
-	openAccount?: (view?: "signout" | "password" | "delete" | "admin") => void;
+	openAccount?: (view?: "logout" | "password" | "delete" | "admin") => void;
 	early(e: KWError): void;
 	report(kind: string, message: string, detail?: string, fatal?: boolean): KWError;
 	config: Config;

@@ -32,6 +32,6 @@ Use a new temporary `UNKERNEL_STATE_DIR` and a separate port when verifying acco
 
 1. Verify registration, sign-in, password change and the administrator's first-login password change. Test a normal user's inability to access the administrator endpoint.
 2. Verify that disk requests require the matching account key. Use the exact quoted ETag for updates and reject updates using a stale revision.
-3. In a JSPI-capable browser, sign up, boot Debian, write a file in the guest, sign out and sign in again. Verify that the guest powered off and its file reappeared from the server disk. Delete the test account and verify that its disk and sessions are gone.
+3. In a JSPI-capable browser, sign up, boot Debian, write a file in the guest, log out and sign in again. Verify that the guest powered off and its file reappeared from the server disk. Delete the test account and verify that its disk and sessions are gone.
 4. Check the standalone server with `UNKERNEL_ACCOUNTS=0` when changing common boot, disk or preview code. Keep its existing browser data store intact.
 5. Validate service changes on the target host. Check the generated plist with `plutil -lint` or the Linux unit with `systemd-analyze verify`. Keep the service's state directory stable across install, restart and removal.

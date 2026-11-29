@@ -170,7 +170,7 @@ async function route(req: Request, url: URL): Promise<Response> {
 	const account = store.session(cookie(req));
 	if (action === "session") return reply({ enabled, user: account?.user ?? null });
 	if (action === "signup" || action === "login") {
-		if (account) throw new AccountError(409, "Sign out of the current account first.");
+		if (account) throw new AccountError(409, "Log out of the current account first.");
 		const data = await readJSON(req);
 		const id = userId(data);
 		if (action === "login") {

@@ -358,7 +358,7 @@ export function SessionOptions() {
 	const autoNote = `When the tab has been hidden that long, a system you have used since it booted is saved as with Suspend and paused; shown again, it goes on where it was (or, if the browser dropped the page meanwhile, resumes from the saved session). Default: ${autoSuspendLabel(cfg.autosuspendDefault).toLowerCase()} ${cfg.mobile ? "on phones and tablets, which may drop a background tab at any time" : "on desktops, where a background tab keeps running"}.`;
 	return (
 		<OptionsForm>
-			{KW.accountManaged ? <p className="text-muted">Sign out to power off Linux and save your account disk.</p> : <fieldset className="flex flex-col gap-1.5">
+			{KW.accountManaged ? <p className="text-muted">Log out to power off Linux and save your account disk.</p> : <fieldset className="flex flex-col gap-1.5">
 				<legend className="mb-1.5 text-[11.5px] text-faint">Suspend in the background</legend>
 				<div className="flex flex-wrap gap-x-5 gap-y-1" role="radiogroup" id="opt-autosuspend">
 					{autoValues.map((v) => (
