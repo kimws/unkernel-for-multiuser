@@ -677,6 +677,8 @@ the DOM's `WebAssembly` types, so a Node-only TypeScript project needs `"lib":
 
 ## 🛠️ Building from source
 
+This distribution also provides a multiuser web server. Each account gets a server-backed Linux data disk and the administrator can view account and disk metadata. See the [multiuser guide](docs/multiuser.md) and [installation guide](docs/multiuser-install.md) for the account workflow, macOS LaunchAgent, and Linux systemd service. The existing source-build workflow below is for the SDK and upstream kernel.
+
 You need Linux (x86-64 or arm64), Zig 0.16, Node 24, clang 21+ with the
 wasm target, and the usual build tools. `./setup.sh --check` lists what's
 missing. The first build takes about 12 minutes, most of it spent on a

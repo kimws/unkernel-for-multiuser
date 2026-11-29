@@ -86,10 +86,10 @@ export function Settings() {
 				<p className={`mr-auto min-w-0 truncate text-[12px] max-sm:basis-full ${changed ? "text-warn" : "text-faint"}`} title={changed && names ? `Changed: ${names}` : undefined}>
 					{changed ? `Changed${names ? `: ${names}` : ""}. Applies when you reboot` : "Options apply when you reboot"}
 				</p>
-				{suspended
+				{!KW.accountManaged && (suspended
 					? <button id="resume-settings" type="button" className="btn btn-sm max-sm:flex-1" onClick={() => ui.resume()}>Resume</button>
 					: <button id="suspend" type="button" className="btn btn-sm max-sm:flex-1" title="Save the running system in this browser and stop it; Resume, or the next load, resumes it"
-						onClick={() => ui.suspend()}>Suspend</button>}
+						onClick={() => ui.suspend()}>Suspend</button>)}
 				<button id="reboot" type="button" className={`btn btn-sm max-sm:flex-1 ${changed ? "btn-primary" : ""}`} onClick={() => ui.reboot()}>{changed ? "Reboot to apply" : "Reboot"}</button>
 			</>}
 		/>
@@ -130,7 +130,7 @@ function DataDisk() {
 				<button id="data-export" type="button" className="btn btn-sm" title="Download /data as a .kwsparse.gz file" onClick={() => ui.dataExport()}>Export</button>
 				<button id="data-import" type="button" className="btn btn-sm" title="Replace /data with an exported file"
 					onClick={async () => { if (await ui.dataImport() && file.current) { file.current.value = ""; file.current.click(); } }}>Import…</button>
-				<button id="data-reset" type="button" className="btn btn-sm" title="Start /data again from an empty file system" onClick={() => ui.dataReset()}>Reset</button>
+				{!KW.accountManaged && <button id="data-reset" type="button" className="btn btn-sm" title="Start /data again from an empty file system" onClick={() => ui.dataReset()}>Reset</button>}
 				<button id="data-safe" type="button" className="btn btn-sm"
 					title={safe ? "Reboot with the overlay root and your changes on the data disk" : "Reboot with the plain image as the root (kw.root=initramfs), to repair an overlay root"}
 					onClick={() => ui.safeModeToggle()}>{safe ? "Leave safe mode" : "Safe mode"}</button>

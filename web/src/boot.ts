@@ -28,6 +28,7 @@ import { prefetchApkIndexes } from "./apk.ts";
 import { autoHide } from "./autohide.ts";
 import { AUTO_SUSPEND_HOLD_MS, AutoSuspend, AutoSuspendSkip, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, allowLeave, autoSuspendLabel, pageLeaving, quietStart, resumeAskedFor, resumeChoice, resumedNote, sessionRoom, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
 import { CPUS_ONCE_KEY, GL_DISTROS, INLINE_ONCE_KEY, REPO, UP_ONCE_KEY, dataSizeCap, vkAdapterBlocker } from "./config.ts";
+import { saveDisk } from "./accounts.ts";
 import { attachDataDisk, detachDataDisk, downloadKwsparse, exportDataDisk, importDataDisk, resetDataDisk, storageState, acquireDiskLock, type DataAttach } from "./data.ts";
 import { createDisplayUi } from "./display.ts";
 import { isPageChrome, ownsKeys } from "./focus.ts";
@@ -39,6 +40,7 @@ import { openCommand } from "./open.ts";
 import { attachPreview, closePreview, openPreview, previewState, previewSupported, previewUrl } from "./preview.ts";
 import { isRunning, isStopped, ui$ } from "./store.ts";
 import { currentTerminal } from "./termtabs.ts";
+import { execAsRoot } from "./sudo.ts";
 import { ScreenTail, clearSession, loadSession, saveSession, sessionCpus, sessionInfo, sessionMismatch, type SessionDevices, type SessionMeta } from "./session.ts";
 import { APPLE, CHORD, keyFor, PREFIX } from "./keys.ts";
 import { dropLegacyScope } from "./sw.ts";
@@ -46,7 +48,7 @@ import { clearResumeRequest, setResumeRequest, takeResumeRequest } from "./ui.ts
 import { createTerminals, ctrlCInterrupts, pasteText, setTermFont, termText, TERM_OPTIONS } from "./wterms.ts";
 import { attachWayland, waylandApi } from "./wayland.ts";
 import {
-	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createAudioOut, createKernel, loadKernelModule, openDistroDisk, serveWasiPrograms, snapshotDiskMismatch,
+	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createAudioOut, createKernel, gzipBlob, loadKernelModule, openDataDisk, openDistroDisk, readKwsparse, serveWasiPrograms, snapshotDiskMismatch,
 	type BlockDevice, type DistroDisk, type BootProgress, type DiskSpec, type DiskState, type DownloadProgress, type Kernel, type KernelHandle, type KernelSnapshot, type SnapshotHoldDecision,
 	type GlStats, type VirglTotals,
 } from "./sdk.ts";
@@ -116,7 +118,13 @@ function autoRebootAllowed(): boolean {
 	return true;
 }
 
-export function start(): void {
+interface AccountDisk {
+	key: string;
+	blob: Blob | null;
+	revision: string;
+}
+
+export function start(account?: AccountDisk): (save: boolean) => Promise<void> {
 	const ui = KW.ui!;
 	const cfg = KW.config;
 	KW.started = true;
@@ -142,6 +150,68 @@ export function start(): void {
 	let distroDisk: DistroDisk | null = null;
 	/** Only Alpine has apk and the index the page pushes (apk.ts). */
 	const alpine = cfg.guest === "alpine";
+	let accountStopping = false;
+	let startFinished!: () => void;
+	const startSettled = new Promise<void>((resolve) => { startFinished = resolve; });
+	let guestStarted!: () => void;
+	const guestSettled = new Promise<void>((resolve) => { guestStarted = resolve; });
+	let savingAccount: Promise<void> | undefined;
+	let finalDiskSaved = false;
+	let checkpointError = "";
+
+	async function diskParts() {
+		if (vm instanceof WorkerKernel) return vm.exportDisk(0);
+		if (data?.disk) return data.disk.exportParts();
+		throw new Error("The account disk is not attached.");
+	}
+
+	async function uploadAccountDisk(final: boolean) {
+		if (!account || !vm || finalDiskSaved) return;
+		while (savingAccount) {
+			try { await savingAccount; } catch (e) { if (!final) throw e; }
+		}
+		if (finalDiskSaved || (!final && (accountStopping || ended()))) return;
+		const active = vm;
+		const task = savingAccount = (async () => {
+			if (!final) {
+				const result = await execAsRoot(active, "sync", [], { signal: AbortSignal.timeout(10000) });
+				if (result.exitCode !== 0) throw new Error("Linux could not flush the account disk.");
+			}
+			const { parts } = await diskParts();
+			account.revision = await saveDisk(account.key, await gzipBlob(parts), account.revision);
+			if (final) finalDiskSaved = true;
+			checkpointError = "";
+			dataStatus();
+		})();
+		try { await task; }
+		finally { if (savingAccount === task) savingAccount = undefined; }
+	}
+
+	async function powerOffAccount(save: boolean) {
+		accountStopping = true;
+		await startSettled;
+		const active = vm;
+		if (!active) {
+			allowLeave();
+			return;
+		}
+		if (!ended()) {
+			const timeout = AbortSignal.timeout(30000);
+			const command = guestSettled.then(async () => {
+				if (ended()) return active.exited;
+				// The guest can tear down its command socket before the worker sends the halt.
+				const result = await execAsRoot(active, "exec poweroff", [], { signal: timeout }).catch(() => null);
+				if (result && result.exitCode !== 0 && !ended()) throw new Error("Linux rejected the power-off command.");
+				return active.exited;
+			});
+			const exit = await Promise.race([active.exited, command, new Promise<never>((_, reject) => {
+				timeout.addEventListener("abort", () => reject(new Error("Linux did not confirm power off in 30 seconds.")), { once: true });
+			})]);
+			if (exit.kind !== "halt" || exit.code !== 0) throw new Error(`Linux stopped without confirming power off (${exit.reason}). Retry to save the flushed disk.`);
+		}
+		if (save) await uploadAccountDisk(true);
+		allowLeave();
+	}
 
 	// A key typed for the guest (into a terminal, or the display), seen ahead of display.ts's routing,
 	// which keeps the display's keys to itself: it ends a pause by hand and drops the notification that
@@ -189,6 +259,12 @@ export function start(): void {
 	function dataStatus() {
 		const d = data?.disk;
 		const w = d ? undefined : workerData();
+		if (account && (d || w)) {
+			const disk = d ?? w!;
+			ui.diskUsage((disk.overlayBlocks ?? 0) * 4096, disk.size, true);
+			ui.dataStatus(checkpointError ? `Server save failed: ${checkpointError}` : "Account disk saved on the server during use and at logout.");
+			return;
+		}
 		if (w) {
 			const blocks = w.overlayBlocks ?? 0;
 			ui.diskUsage(blocks * 4096, w.size, w.persistent);
@@ -207,6 +283,15 @@ export function start(): void {
 	async function openData(module: WebAssembly.Module, size: number | undefined): Promise<BlockDevice[]> {
 		// Opening IndexedDB, the tab lock, and loading the stored blocks (or seeding from the template).
 		const t0 = performance.now();
+		if (account) {
+			const template = account.blob ? new Uint8Array(await account.blob.arrayBuffer()) : bundledBoot(module).datadisk;
+			if (!template) throw new Error("The kernel does not contain an account disk template.");
+			const disk = await openDataDisk({ template, mode: "memory", size, log: dataLog });
+			data = { disk, lock: null };
+			KW.dataDisk = disk;
+			showData({ size: disk.size, seeded: !account.blob }, performance.now() - t0);
+			return [disk];
+		}
 		try {
 			data = await attachDataDisk({ enabled: cfg.data, bundled: bundledBoot(module).datadisk, size, log: dataLog, onError: saveError });
 		} catch (e) {
@@ -230,6 +315,12 @@ export function start(): void {
 			return;
 		}
 		const dev = distro ? "/dev/wdb" : "/dev/wda"; // the distro image is wda
+		if (account) {
+			ui.check("data", "Data disk", "pass", `${dev} (${fmtSize(d.size)}), account disk`, "Backed up to the server.");
+			ok(`Attached the account disk ${dev}`, ms);
+			dataStatus();
+			return;
+		}
 		if (data.notice) {
 			ui.check("data", "Data disk", "warn", `${dev}, not saved`, data.notice);
 			warn(`Data disk ${dev}: ${data.notice}`, ms);
@@ -252,6 +343,11 @@ export function start(): void {
 	 * the lock gets a snapshot); the worker opens IndexedDB and builds it.
 	 */
 	async function dataSpec(size: number | undefined): Promise<DiskSpec[]> {
+		if (account) {
+			data = { disk: null, lock: null };
+			const template = account.blob ? new Uint8Array(await account.blob.arrayBuffer()) : "bundled";
+			return [{ kind: "data", template, mode: "memory", size, exportOnExit: true }];
+		}
 		if (!cfg.data) data = { disk: null, lock: null, reason: "off (?data=0)" };
 		else if (typeof indexedDB === "undefined") data = { disk: null, lock: null, reason: "no IndexedDB in this browser" };
 		else {
@@ -265,17 +361,17 @@ export function start(): void {
 	}
 	/** Worker mode, once booted: what the worker built (or why not), shown like an inline attach. */
 	function workerDataAttached(w: WorkerKernel, ms: number) {
-		if (!data?.lock) return; // no spec was sent
+		if (!data?.lock && !account) return; // no spec was sent
 		KW.dataDisk = null; // the CowDisk is in the worker: KW.vm.disks has its state
 		const st = workerData();
 		const skipped = w.skippedDisks.find((d) => d.index === 0);
 		if (!st) {
-			data.reason = skipped ? `failed: ${skipped.reason}` : "not attached";
+			if (data) data.reason = skipped ? `failed: ${skipped.reason}` : "not attached";
 			showData(null, ms);
 			return;
 		}
-		if (!data.lock.held) data.notice = `open in another tab: this tab's /data is ${st.notice ?? "in memory"} (changes are not saved)`;
-		else if (!st.persistent) data.notice = st.notice ?? "not saved";
+		if (data?.lock && !data.lock.held) data.notice = `open in another tab: this tab's /data is ${st.notice ?? "in memory"} (changes are not saved)`;
+		else if (data && !account && !st.persistent) data.notice = st.notice ?? "not saved";
 		showData({ size: st.size, seeded: st.seeded, storedBlocks: st.storedBlocks }, ms);
 	}
 	/** Sync the guest's file systems to the persistent disks (the SDK's sync()). */
@@ -288,6 +384,7 @@ export function start(): void {
 	 * next load's to decide (resumeChoice()). Then the sync.
 	 */
 	KW.beforeReboot = async () => {
+		if (account) return powerOffAccount(true);
 		const own = [holdState?.saved, resumedSaved, strandedSaved].filter((t): t is number => typeof t === "number");
 		await Promise.all(own.map((t) => clearSession(t).catch(() => {})));
 		return KW.sync!();
@@ -300,6 +397,14 @@ export function start(): void {
 	addEventListener("pagehide", () => { void KW.sync!(); });
 	/** Download the data disk as a .kwsparse.gz file (synced first). */
 	KW.exportData = async () => {
+		if (account) {
+			if (vm && !ended()) {
+				const result = await execAsRoot(vm, "sync", [], { signal: AbortSignal.timeout(10000) });
+				if (result.exitCode !== 0) throw new Error("Linux could not flush the account disk.");
+			}
+			const { parts, blocks } = await diskParts();
+			return downloadKwsparse(parts, blocks);
+		}
 		const d = data?.disk;
 		const w = d ? undefined : workerData();
 		if (w && vm instanceof WorkerKernel) {
@@ -336,6 +441,17 @@ export function start(): void {
 	/** Replace the saved data disk with a .kwsparse[.gz] file (File, Blob or bytes), then reload. */
 	KW.importData = async (file) => {
 		const bytes = file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
+		if (account) {
+			const image = await readKwsparse(bytes);
+			await powerOffAccount(false);
+			const part = Uint8Array.from(bytes);
+			const compressed = bytes[0] === 0x1f && bytes[1] === 0x8b
+				? new Blob([part], { type: "application/gzip" })
+				: await gzipBlob([part]);
+			account.revision = await saveDisk(account.key, compressed, account.revision);
+			reloadPage();
+			return { size: image.size, blocks: image.indices.length };
+		}
 		await takeOverData();
 		const r = await importDataDisk(bytes, { log: dataLog }); // any size: the next boot grows it to ?datasize=, if larger
 		ui.hostLog(`[host] data disk: imported ${r.blocks} blocks; reloading`);
@@ -344,6 +460,7 @@ export function start(): void {
 	};
 	/** Forget the saved data disk (the next boot starts from the template), then reload. */
 	KW.resetData = async () => {
+		if (account) throw new Error("Use the account menu to delete an account and its disk.");
 		await takeOverData();
 		await resetDataDisk();
 		ui.hostLog("[host] data disk: reset; reloading");
@@ -526,6 +643,7 @@ export function start(): void {
 		if (running) return;
 		running = true;
 		guestUp = true;
+		guestStarted();
 		checkReady();
 		clearTimeout(replayTimer);
 		if (ui.state() === "error") {
@@ -838,6 +956,7 @@ export function start(): void {
 	 * held, Suspend turns the hold into the stop.
 	 */
 	KW.suspend = async ({ hold = false } = {}) => {
+		if (account) throw new Error("Account desktops are powered off at sign-out. Only their disks are saved.");
 		if (holdState) {
 			const h = holdState;
 			await stopHeld();
@@ -1102,6 +1221,10 @@ export function start(): void {
 	});
 	/** The user stayed on the page: offer Pause, for a moment; doing nothing keeps it running. */
 	function leaveStayed() {
+		if (account) {
+			ui.toast("Sign out to power off Linux and save the account disk.");
+			return;
+		}
 		if (!facts().running || pause.state !== "idle") return; // stopped, or a suspend already runs
 		offer = ui.toast("Pause to save this session before closing?", {
 			action: "Pause", ms: LEAVE_OFFER_MS,
@@ -1507,7 +1630,7 @@ export function start(): void {
 			? openDistroDisk(distro.url, { log: (m) => { console.log(m); ui.hostLog(m); } }).then((d) => ({ d, ms: performance.now() - tDistro }))
 			: null;
 		distroOpening?.catch(() => {}); // awaited below
-		const session = sessionInfo();
+		const session = account ? Promise.resolve(null) : sessionInfo();
 		session.catch(() => {});
 		if (resumeRequest === null && quietResume) {
 			// A plain load: quiet only if there is a session it can resume as it is (offerResume() decides for good,
@@ -1525,6 +1648,7 @@ export function start(): void {
 		// that has the data disk is waiting, as its kernel knows the disk at the old size (Reboot drops it).
 		// Clamped to the browser's quota for the page: a larger disk would fail its writes once the quota is used up.
 		const dataSize = async () => {
+			if (account) return cfg.dataSizeGiB * 1073741824;
 			if ((await session.catch(() => null))?.devices?.data) return undefined;
 			const quota = await navigator.storage?.estimate?.().then((e) => e.quota, () => undefined);
 			const gib = Math.min(cfg.dataSizeGiB, dataSizeCap(quota));
@@ -1671,6 +1795,7 @@ export function start(): void {
 		// A session on this load's CPU count (another: offerResumeCpus(), above).
 		const resume = await offerResume(session, dataDisks);
 		if (!resume) unquiet(); // a fresh boot
+		if (accountStopping) return;
 		kernelStarting = true;
 		try {
 			const create = (restore?: KernelSnapshot) => {
@@ -1747,6 +1872,8 @@ export function start(): void {
 			throw tag(e, stage, stage);
 		}
 		kernelStarting = false;
+		startFinished();
+		if (account) account.blob = null;
 		clearTimeout(workerWatchdog);
 		// The guest's WASI programs (.wasm files, run by kwwasi over vsock port 1021)
 		// on the page's wasm engine, each in a Web Worker (js/web/wasi.ts).
@@ -1755,7 +1882,7 @@ export function start(): void {
 		g.vm = vm;
 		KW.vm = vm;
 		// The guest preview (preview.ts) relays /vm/<id>/<port>/ to vm.fetch().
-		attachPreview(vm);
+		attachPreview(vm, { isolated: !!account });
 		// Wayland apps (wayland.ts): wland's relay connects to vsock port 1023 when the guest's first Wayland app starts.
 		const stopWayland = attachWayland(vm, (l) => ui.hostLog(l));
 		KW.wayland = waylandApi;
@@ -1833,7 +1960,17 @@ export function start(): void {
 			// Every resume says so, the same way (a machine that went on in place, never stopped, says nothing).
 			sayResumed(resumed.saved);
 		}
+		const saveFailed = (e: unknown) => {
+			const message = e instanceof Error ? e.message : String(e);
+			if (checkpointError !== message) ui.toast(`Could not save account disk: ${message}`, { ms: 8000 });
+			checkpointError = message;
+			dataStatus();
+		};
+		const checkpoint = account && setInterval(() => {
+			if (running && !ended() && !accountStopping) void uploadAccountDisk(false).catch(saveFailed);
+		}, 60000);
 		const res = await vm.exited;
+		if (checkpoint) clearInterval(checkpoint);
 		clearInterval(quiet);
 		unquiet(); // it ended before the screen was restored
 		attachPreview(null); // previews now get 503
@@ -1872,11 +2009,12 @@ export function start(): void {
 			return;
 		}
 		if (res.kind === "halt") {
+			if (account && !accountStopping) await uploadAccountDisk(true).catch(saveFailed);
 			const label = res.code === 0 ? "Powered off" : `Halted (${res.code})`;
 			ui.hostLog(`[host] kernel halted (code ${res.code})`);
 			if (!running) { ui.stage("boot", "done"); ui.stage("userspace", "skip"); }
 			// `reboot` in the guest (code 2): start again, unless it keeps doing that.
-			if (res.code === 2 && autoRebootAllowed()) {
+			if (res.code === 2 && !accountStopping && (!account || finalDiskSaved) && autoRebootAllowed()) {
 				ui.setState("halted", "Restarting");
 				KW.term!.notice("[host] restart requested — rebooting");
 				await data?.disk?.saving?.catch(() => {}); // the last flush's transaction
@@ -1892,7 +2030,7 @@ export function start(): void {
 		ui.fail(res.kind, res.reason, (res.error as Error | undefined)?.stack ?? "", { title: titles[res.kind] ?? "Kernel stopped" });
 	}
 
-	boot().catch((e: StageError) => {
+	void boot().catch((e: StageError) => {
 		console.error(e);
 		stopTerminals("the boot failed");
 		unquiet();
@@ -1903,5 +2041,6 @@ export function start(): void {
 		const hint = e.kind === "distro" ? `The page reads ${cfg.distro?.url ?? "the image"} with Range requests, from its own server or the release mirror (web/scripts/kernel.ts picks the images; kernel/build.sh distro builds them). ` +
 			"Pick another distro under Options and Reboot, or boot with ?distro=none for the base shell." : undefined;
 		ui.fail(e.kind ?? "boot", e.message, (e.cause as Error | undefined)?.stack ?? e.stack, { title: titles[e.kind ?? ""] ?? "Boot failed", ...(hint ? { hint } : {}) });
-	});
+	}).finally(startFinished);
+	return powerOffAccount;
 }

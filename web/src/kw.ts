@@ -79,6 +79,8 @@ export interface KWGlobal {
 	errors: KWError[];
 	ui: Ui | null;
 	started: boolean;
+	/** The account service owns this page's disk. */
+	accountManaged?: boolean;
 	early(e: KWError): void;
 	report(kind: string, message: string, detail?: string, fatal?: boolean): KWError;
 	config: Config;

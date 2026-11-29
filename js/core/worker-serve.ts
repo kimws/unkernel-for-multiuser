@@ -397,10 +397,22 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			pendingSyncs.clear();
 			const result = cloneableExit(res);
 			const profile = await vm.profile();
+			const diskExports = [];
+			for (const [index, disk] of (spec.disks ?? []).entries()) {
+				if (disk.kind !== "data" || !disk.exportOnExit) continue;
+				try {
+					const device = byIndex.get(index);
+					if (!(device instanceof CowDisk)) throw new Error(`disk ${index} is not attached`);
+					diskExports.push({ index, image: await device.exportParts() });
+				} catch (e) {
+					diskExports.push({ index, error: e instanceof Error ? e.message : String(e) });
+				}
+			}
+			const finalDisks = diskExports.length ? { diskExports } : {};
 			try {
-				post({ t: "exit", result, stats: stats(), disks: disks(), profile });
+				post({ t: "exit", result, stats: stats(), disks: disks(), profile, ...finalDisks });
 			} catch {
-				post({ t: "exit", result: { ...result, error: String(result.error) }, stats: stats(), disks: disks(), profile });
+				post({ t: "exit", result: { ...result, error: String(result.error) }, stats: stats(), disks: disks(), profile, ...finalDisks });
 			}
 		});
 	};

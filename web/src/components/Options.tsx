@@ -279,7 +279,8 @@ export function StorageOptions() {
 	const have = disk?.saved ? Math.floor(disk.size / 1073741824) : 0;
 	const [quota, setQuota] = useState<number>();
 	useEffect(() => { navigator.storage?.estimate?.().then((e) => setQuota(e.quota), () => {}); }, []);
-	const cap = dataSizeCap(quota, have);
+	const account = KW.accountManaged;
+	const cap = account ? DATA_SIZES.at(-1)! : dataSizeCap(quota, have);
 	const sizes = [...new Set([...DATA_SIZES, have, Number(o.datasize)])].filter((n) => n >= DATA_SIZES[0]!).sort((a, b) => a - b);
 	const open = (n: number) => n >= have && n <= cap;
 	const want = Math.max(Number(o.datasize), have);
@@ -288,11 +289,11 @@ export function StorageOptions() {
 	const stops = sizes.map((n) => ({ value: String(n), tick: String(n), label: `${n} GiB`, off: !open(n) }));
 	return (
 		<OptionsForm>
-			<Checks>
+			{account ? <p className="text-muted">The account data disk is saved to the server.</p> : <Checks>
 				<Check id="opt-data" name="data" on="on" off="off" value={o.data} label="Data disk" note="/data, saved in this browser" />
-			</Checks>
+			</Checks>}
 			<div className="mt-4 max-w-sm">
-				<Slider id="opt-datasize" name="datasize" label="Disk size" value={value} stops={stops} disabled={o.data === "off"}
+				<Slider id="opt-datasize" name="datasize" label="Disk size" value={value} stops={stops} disabled={!account && o.data === "off"}
 					note={`Grows when you reboot, never shrinks; space is used as /data fills${capped && quota !== undefined ? `; up to ${fmtSize(quota)} in this browser` : ""}`}
 					noteId="opt-datasize-note" />
 			</div>
@@ -357,7 +358,7 @@ export function SessionOptions() {
 	const autoNote = `When the tab has been hidden that long, a system you have used since it booted is saved as with Suspend and paused; shown again, it goes on where it was (or, if the browser dropped the page meanwhile, resumes from the saved session). Default: ${autoSuspendLabel(cfg.autosuspendDefault).toLowerCase()} ${cfg.mobile ? "on phones and tablets, which may drop a background tab at any time" : "on desktops, where a background tab keeps running"}.`;
 	return (
 		<OptionsForm>
-			<fieldset className="flex flex-col gap-1.5">
+			{KW.accountManaged ? <p className="text-muted">Sign out to power off Linux and save your account disk.</p> : <fieldset className="flex flex-col gap-1.5">
 				<legend className="mb-1.5 text-[11.5px] text-faint">Suspend in the background</legend>
 				<div className="flex flex-wrap gap-x-5 gap-y-1" role="radiogroup" id="opt-autosuspend">
 					{autoValues.map((v) => (
@@ -366,7 +367,7 @@ export function SessionOptions() {
 					))}
 				</div>
 				<small id="opt-autosuspend-note" className="text-[11.5px] text-faint">{autoNote}</small>
-			</fieldset>
+			</fieldset>}
 			<Checks>
 				<Check id="opt-askleave" name="askleave" on="on" off="off" value={o.askleave} label="Ask before closing" note="while a system you used runs" />
 			</Checks>

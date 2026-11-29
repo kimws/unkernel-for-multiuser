@@ -364,9 +364,10 @@ export interface OpenDataDiskOptions extends DataDiskNameOptions {
 	 * "persistent" (default): the IndexedDB store, seeded from the template
 	 * on first use. "snapshot": memory only, starting from a consistent copy
 	 * of the saved disk if it is at most snapshotLimit bytes, else from the
-	 * template (e.g. another tab owns the disk).
+	 * template (e.g. another tab owns the disk). "memory": start directly
+	 * from the template and do not open IndexedDB.
 	 */
-	mode?: "persistent" | "snapshot";
+	mode?: "persistent" | "snapshot" | "memory";
 	/** Default 64 MiB. */
 	snapshotLimit?: number;
 	/**
@@ -393,6 +394,7 @@ export async function openDataDisk({ name = DATA_DISK_NAME, version = DATA_DISK_
 	if (tpl.blockSize !== BLOCK) throw new Error(`data disk template: block size ${tpl.blockSize}, need ${BLOCK}`);
 	const haveIdb = typeof indexedDB !== "undefined";
 	const want = size !== undefined && size > 0 ? Math.max(tpl.size, Math.floor(size / BLOCK) * BLOCK) : undefined;
+	if (mode === "memory") return new CowDisk(new SparseBase(want ?? tpl.size, tpl.map()), { log, onError });
 	const { store } = dataDiskStore(0, { name, version, log });
 	const idOf = (n: number) => dataDiskStore(n, { name, version }).identity;
 

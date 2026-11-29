@@ -171,6 +171,12 @@ export type ToWorker =
 	| { t: "profile"; id: number };
 
 /** Worker -> owner. Output, log and progress keep their order relative to "started" and "exit". */
+export interface WorkerDiskExport {
+	size: number;
+	blocks: number;
+	parts: BlobPart[];
+}
+
 export type FromWorker =
 	/** First message: the worker runs (a web binding revokes its Blob URL then), and whether it has JSPI. */
 	| { t: "ready"; jspi: boolean }
@@ -255,7 +261,8 @@ export type FromWorker =
 	/** The answer to "profile" (undefined: no profile option, or the kernel had none). */
 	| { t: "profile-result"; id: number; report?: ProfileReport }
 	/** Sent after every save in flight has settled, so the worker can be ended at once; with the profile option, its last report. */
-	| { t: "exit"; result: WorkerExit; stats: InstanceStats; disks: DiskState[]; profile?: ProfileReport };
+	| { t: "exit"; result: WorkerExit; stats: InstanceStats; disks: DiskState[]; profile?: ProfileReport;
+		diskExports?: { index: number; image?: WorkerDiskExport; error?: string }[] };
 
 /** The worker's end of the channel (Node: parentPort; a web Worker: self). */
 export interface WorkerPort {

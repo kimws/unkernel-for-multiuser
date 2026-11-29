@@ -39,7 +39,7 @@ import { ConsoleRing, ConsoleRingReader, newConsoleRing } from "./console-ring.t
 import { createSoundRing } from "./sound-ring.ts";
 import { ConsoleOutput, errorText } from "./output.ts";
 import { SHARED_SNAPSHOT_BYTES, SnapshotCommitError, newSnapshotMemory, receivedSnapshot, restoreSnapshotMemory, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
-import type { FromWorker, ToWorker, WorkerBootSpec, WorkerEndpoint, WorkerExit, WorkerSource } from "./worker-protocol.ts";
+import type { FromWorker, ToWorker, WorkerBootSpec, WorkerDiskExport, WorkerEndpoint, WorkerExit, WorkerSource } from "./worker-protocol.ts";
 
 /** How long stop() waits for the worker to confirm (it first lets saves in flight commit, up to 10 s) before it ends the worker anyway. */
 const STOP_GRACE_MS = 12000;
@@ -199,6 +199,7 @@ export class WorkerKernel implements KernelHandle {
 	#syncs = new Map<number, (ok: boolean) => void>();
 	#nextSync = 1;
 	#disks: DiskState[] = [];
+	#diskExports: Extract<FromWorker, { t: "exit" }>["diskExports"];
 	#skipped: SkippedDisk[] = [];
 	#diskOps = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 	#onDiskError: ((index: number, error: Error) => void) | undefined;
@@ -513,6 +514,7 @@ export class WorkerKernel implements KernelHandle {
 		case "exit":
 			this.#setStats(m.stats);
 			this.#disks = m.disks;
+			this.#diskExports = m.diskExports;
 			this.#profile = m.profile;
 			this.#finish(m.result as WorkerExit);
 			break;
@@ -990,8 +992,11 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	/** Disk `index`'s current content as a kwsparse image in parts (CowDisk.exportParts(); gzipBlob() compresses them). */
-	exportDisk(index: number): Promise<{ size: number; blocks: number; parts: BlobPart[] }> {
-		return this.#diskOp(index, "export") as Promise<{ size: number; blocks: number; parts: BlobPart[] }>;
+	exportDisk(index: number): Promise<WorkerDiskExport> {
+		const final = this.#diskExports?.find((disk) => disk.index === index);
+		if (final?.image) return Promise.resolve(final.image);
+		if (final?.error) return Promise.reject(new Error(final.error));
+		return this.#diskOp(index, "export") as Promise<WorkerDiskExport>;
 	}
 
 	/** With the profile option: the samples so far (a round trip), or after the exit the worker's last report. */

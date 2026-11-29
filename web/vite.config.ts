@@ -359,6 +359,7 @@ export default defineConfig({
 			// gitignored): never part of a build.
 			ignore: ["public/distros/**"],
 			handlers: [
+				{ route: "/api/accounts/**", handler: "./server/accounts.ts" },
 				// The guest preview (src/preview.ts): /vm/** reaches the server only when the
 				// service worker (public/vm-sw.js, served at /vm-sw.js) did not answer.
 				{ route: "/vm/**", handler: "./server/vm.ts" },

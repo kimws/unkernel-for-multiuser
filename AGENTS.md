@@ -1,5 +1,7 @@
 # AGENTS.md
 
+For the multiuser web server, account storage, and host service installation, see [the multiuser automation guide](docs/multiuser-agent.md).
+
 unkernel runs Linux 7.3, compiled to a single wasm module (`arch/wasm` with an
 MMU), in Node 24 or a browser with JSPI. User space is unmodified aarch64
 Linux ELF (ARMv8.0-A with FP, AdvSIMD and the crypto, CRC32 and LSE

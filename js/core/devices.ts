@@ -72,8 +72,10 @@ export interface DataDiskSpec extends SpecCommon {
 	kind: "data";
 	/** A kwsparse image (gzipped or not), or "bundled": the kernel module's unkernel.datadisk section. */
 	template: Uint8Array | "bundled";
-	/** "persistent" (default; the caller holds the one-tab lock) or "snapshot" (memory only, e.g. another tab owns it). */
-	mode?: "persistent" | "snapshot";
+	/** "persistent" (default), "snapshot" (copy a saved browser disk if present) or "memory" (start from the template). */
+	mode?: "persistent" | "snapshot" | "memory";
+	/** Keep an export of this disk on the worker owner after the kernel exits. */
+	exportOnExit?: boolean;
 	/** Store name and format version (default "kwdata", "v1"). */
 	name?: string;
 	version?: string;

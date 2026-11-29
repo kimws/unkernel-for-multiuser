@@ -687,9 +687,12 @@ export function createUi(cfg: Config) {
 		};
 		// Let the guest write its file systems back to the saved disks first
 		// (boot.ts: KW.sync, at most 3 s).
-		if (KW.beforeReboot && isRunning($.get())) {
+		if (KW.beforeReboot && (KW.accountManaged || isRunning($.get()))) {
 			ui.toast("Saving disks…");
-			KW.beforeReboot().then(go, go);
+			KW.beforeReboot().then(go, (e: unknown) => {
+				if (KW.accountManaged) ui.toast(`Reboot stopped: ${e instanceof Error ? e.message : String(e)}`, { ms: 8000 });
+				else go();
+			});
 		} else go();
 	}
 

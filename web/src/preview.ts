@@ -56,6 +56,7 @@ export const previewSupported = swSupported;
 
 let vm: GuestFetcher | null = null;
 let vmId = "";
+let isolated = false;
 let sw: Promise<void> | null = null;
 let attached: () => void = () => {};
 const attachedP = new Promise<void>((r) => { attached = r; });
@@ -70,10 +71,11 @@ export const previewUrl = (port: number, path = "/"): string => `/vm/${vmId}/${p
  * it stopped: requests then get 503). The first call registers the service
  * worker and picks the vmId.
  */
-export function attachPreview(handle: GuestFetcher | null): void {
+export function attachPreview(handle: GuestFetcher | null, options?: { isolated: boolean }): void {
 	vm = handle;
 	if (!handle) closeWebSockets();
 	if (!handle || vmId) return;
+	isolated = options?.isolated ?? false;
 	vmId = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
 	serveWebSockets(vmId, () => vm);
 	if (previewSupported()) {
@@ -126,7 +128,8 @@ async function serve(r: RelayRequest, port: MessagePort) {
 		if (typeof handle.fetch !== "function") { port.postMessage({ t: "error", status: 501, message: "This kernel handle has no fetch()." }); return; }
 		const headers = new Headers();
 		for (const [k, v] of r.headers) {
-			if (SKIP.has(k.toLowerCase())) continue;
+			const name = k.toLowerCase();
+			if (SKIP.has(name) || (isolated && (name === "cookie" || name === "authorization"))) continue;
 			try { headers.append(k, v); } catch { /* a value Headers refuses */ }
 		}
 		headers.set("accept-encoding", "identity"); // a synthesized response is not decoded by the browser
@@ -139,7 +142,7 @@ async function serve(r: RelayRequest, port: MessagePort) {
 			if (!cancelled) port.postMessage({ t: "error", status: 502, message: `Nothing answered on the guest's port ${r.port} (${(e as Error)?.message ?? e}). Is a server listening there?` });
 			return;
 		}
-		port.postMessage({ t: "head", status: res.status, statusText: res.statusText, headers: [...res.headers] });
+		port.postMessage({ t: "head", status: res.status, statusText: res.statusText, headers: [...res.headers], isolated });
 		const reader = res.body?.getReader();
 		if (reader) {
 			for (;;) {

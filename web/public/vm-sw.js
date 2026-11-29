@@ -189,6 +189,14 @@ async function relay(event, vmId, port, path) {
 			}
 			headers.set("cross-origin-embedder-policy", COEP);
 			headers.set("cross-origin-resource-policy", "same-origin");
+			if (d.isolated) {
+				// The guest can supply arbitrary HTML and headers. Give every
+				// guest document an opaque origin, including one in a new tab.
+				headers.append("content-security-policy", "sandbox allow-scripts allow-forms allow-downloads allow-modals");
+				headers.set("cross-origin-resource-policy", "cross-origin");
+				headers.set("cache-control", "no-store");
+				headers.set("x-content-type-options", "nosniff");
+			}
 			let stream = null;
 			if (!NULL_BODY.has(d.status) && req.method !== "HEAD") {
 				stream = new ReadableStream({

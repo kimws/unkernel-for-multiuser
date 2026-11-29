@@ -10,6 +10,9 @@
 // fails to load is reported the same way.
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { acquireDiskLock } from "./data.ts";
+import { getDisk, loadAccount, type AccountSession, type AccountUser } from "./accounts.ts";
+import { AccountGate, AccountPanel } from "./components/Accounts.tsx";
 import { App } from "./components/App.tsx";
 import { readConfig } from "./config.ts";
 import { initDrop } from "./drop.ts";
@@ -27,6 +30,30 @@ if (back) {
 	await new Promise(() => {});
 }
 
+const root = createRoot(document.getElementById("root")!);
+let accountSession: AccountSession;
+try {
+	accountSession = await loadAccount();
+} catch (e) {
+	root.render(<AccountGate initialUser={null} error={e instanceof Error ? e.message : String(e)} />);
+	await new Promise<never>(() => {});
+}
+const accountUser: AccountUser | null = accountSession!.user;
+if (accountSession!.enabled && (!accountUser || accountUser.mustChangePassword)) {
+	root.render(<AccountGate initialUser={accountUser} />);
+	await new Promise<never>(() => {});
+}
+let accountDisk: Awaited<ReturnType<typeof getDisk>> | null = null;
+if (accountUser) {
+	try {
+		if (!(await acquireDiskLock(`account-${accountUser.key}`)).held) throw new Error("This account already has a Linux desktop open in this browser. Close that tab and retry.");
+		accountDisk = await getDisk(accountUser.key);
+	} catch (e) {
+		root.render(<AccountGate initialUser={accountUser} error={e instanceof Error ? e.message : String(e)} />);
+		await new Promise<never>(() => {});
+	}
+}
+
 // A macOS window has round bottom corners, which the Dock runs into
 // (style.css, .mac-window); a fullscreen window covers the whole screen and
 // has none. An iPad reports Macintosh too, with touch points.
@@ -39,11 +66,25 @@ if (/Macintosh/.test(navigator.userAgent) && !navigator.maxTouchPoints) {
 }
 
 const cfg = (KW.config = readConfig());
+if (accountDisk) {
+	KW.accountManaged = true;
+	cfg.data = true;
+	cfg.autosuspend = null;
+}
 const ui = createUi(cfg);
 KW.ui = ui;
+let accountEnding = false;
+let stopAccount: ((save: boolean) => Promise<void>) | undefined;
+const exitAccount = (save: boolean) => {
+	accountEnding = true;
+	return stopAccount?.(save) ?? Promise.resolve();
+};
 // Rendered at once (it replaces index.html's static desktop, which it draws
 // the same), so boot.ts finds the terminal's element.
-flushSync(() => createRoot(document.getElementById("root")!).render(<App />));
+flushSync(() => root.render(<>
+	<App />
+	{accountUser && <AccountPanel user={accountUser} saveAndPowerOff={() => exitAccount(true)} powerOffForDeletion={() => exitAccount(false)} />}
+</>));
 initDrop();
 
 async function preflight(): Promise<boolean> {
@@ -118,6 +159,8 @@ if (ui.state() !== "error") {
 			return;
 		}
 		clearTimeout(timer);
-		mod.start();
+		if (accountEnding) return;
+		stopAccount = mod.start(accountUser && accountDisk ? { key: accountUser.key, ...accountDisk } : undefined);
+		accountDisk = null;
 	}, (e: Error) => ui.fail("preflight", `Feature check crashed: ${e.message}`, e.stack));
 }
