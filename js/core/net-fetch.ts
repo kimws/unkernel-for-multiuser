@@ -17,7 +17,11 @@
 //
 // A string route rewrites the URL's prefix (http://HOST/path?q becomes
 // BASE/path?q) and forwards only the headers in FORWARD_HEADERS; a
-// function route gets a Request with the guest's headers.
+// function route gets a Request with the guest's headers. If the browser
+// rejects If-Modified-Since or If-None-Match (their preflight failed), the
+// request is sent once more without them: apt sends both for an index it
+// already has, and the Debian mirror answers that preflight only for its
+// own site. The guest would otherwise see 503.
 
 import type { NetBackend, NetConnection, NetConnectionEvents, NetDatagramEvents, NetDatagramSocket } from "./net.ts";
 
@@ -118,7 +122,27 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 			return Promise.resolve(route(new Request(`http://${host}${req.path}`, { method: req.method, headers, signal })));
 		}
 		const headers: [string, string][] = req.headers.filter(([k]) => FORWARD_HEADERS.includes(k));
-		return fetch(route.replace(/\/+$/, "") + req.path, { method: req.method, headers, signal });
+		const url = route.replace(/\/+$/, "") + req.path;
+		const attempt = (h: [string, string][]) => fetch(url, { method: req.method, headers: h, signal });
+		// Every header in FORWARD_HEADERS forces a CORS preflight. A mirror
+		// that refuses it for this page fails the whole fetch, or answers 503;
+		// apt then reports 503 for InRelease or resumed downloads. The same URL
+		// without those headers is a simple GET/HEAD.
+		const again = () => {
+			if (signal.aborted || !headers.length) return null;
+			return attempt([]);
+		};
+		return attempt(headers).then((res) => {
+			if ((res.status === 502 || res.status === 503) && headers.length) {
+				res.body?.cancel().catch(() => {});
+				return attempt([]);
+			}
+			return res;
+		}, (e: unknown) => {
+			const retry = again();
+			if (retry) return retry;
+			throw e;
+		});
 	}
 
 	function serve(host: string, route: FetchRoute, ev: NetConnectionEvents): NetConnection {

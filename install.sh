@@ -97,7 +97,9 @@ export PATH
 npm --version >/dev/null 2>&1 || die 'npm is required. Install it alongside Node.js.'
 
 npm install --prefix web --no-package-lock --no-audit --no-fund
-KW_KERNEL_RELEASE=${KW_KERNEL_RELEASE:-v0.2.0-261128-df6d726} npm run build --prefix web
+# Same-origin Wisp: the guest's apt reaches Debian directly. The public
+# proxy refuses a page that is not one of its origins.
+KW_WISP=${KW_WISP:-/wisp/} KW_KERNEL_RELEASE=${KW_KERNEL_RELEASE:-v0.2.0-261128-df6d726} npm run build --prefix web
 prepare_state_dir
 if UNKERNEL_ADMIN_PASSWORD=$bootstrap_password "$node_binary" web/server/init-accounts.ts; then
     :
@@ -109,4 +111,4 @@ else
 fi
 unset bootstrap_password
 
-printf '\nStart with ./start-server.sh, or register it with ./service.sh install.\n'
+printf '\nStart with ./start-server.sh. Stop it with ./stop-server.sh, or register it with ./service.sh install.\n'

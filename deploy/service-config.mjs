@@ -9,6 +9,7 @@ const environment = {
 	PORT: process.env.PORT || "8080",
 	UNKERNEL_NODE: process.env.UNKERNEL_NODE,
 	UNKERNEL_STATE_DIR: state,
+	UNKERNEL_SERVICE: "1",
 };
 for (const key of ["UNKERNEL_ORIGIN", "UNKERNEL_DISK_LIMIT_MIB"]) {
 	if (process.env[key] !== undefined) environment[key] = process.env[key];

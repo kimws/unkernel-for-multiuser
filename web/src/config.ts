@@ -188,11 +188,15 @@ export const DEFAULT_DISTRO = DISTROS_OFFERED.find((d) => d.name === "debian")?.
 
 /**
  * Plain-HTTP hosts the guest's network answers with fetch() (net.ts), each
- * from a CORS-enabled mirror with the same paths under the base: Debian's
- * apt sources. ?routes=0 turns them off.
+ * from a CORS-enabled mirror with the same paths under the base. ?routes=0
+ * turns them off. A page built with a same-origin Wisp (KW_WISP=/wisp/)
+ * leaves deb.debian.org on that proxy: the mirror rejects Debian filenames
+ * that contain + or ~ unless the page is https://unkernel.dev, and apt
+ * encodes both.
  */
+const debianRoute: Record<string, string> = __KW_WISP__.some((u) => u.startsWith("/")) ? {} : { "deb.debian.org": "https://mirror.unkernel.dev/deb" };
 export const DEFAULT_ROUTES: Readonly<Record<string, string>> = Object.freeze({
-	"deb.debian.org": "https://mirror.unkernel.dev/deb",
+	...debianRoute,
 	// The mirror's other paths, under its own name: /github/OWNER/REPO/releases/download/TAG/ASSET
 	// (llama.cpp's and Ollama's) and /ollama/v2/library/NAME/{manifests/TAG,blobs/sha256:HEX}
 	// (Ollama's registry), which the llama.cpp and Ollama apps' scripts ask first (apps/agents), and

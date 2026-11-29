@@ -12,10 +12,12 @@ Start with the repository's [AGENTS.md](../AGENTS.md). This guide covers the mul
 | Install dependencies, initialize the admin and build | `./install.sh` |
 | Initialize the account store in an unattended install | Set `UNKERNEL_ADMIN_PASSWORD` in the process environment before running `./install.sh` |
 | Start in the foreground | `./start-server.sh` |
+| Stop the foreground server | `./stop-server.sh` |
+| Restart that foreground server | `./start-server.sh restart` |
 | Register, check, restart, or remove the OS service | `./service.sh install\|status\|restart\|remove` |
 | Run server and block tests | `node --test test/web-accounts.test.ts test/block.test.ts` |
 | Check web types | `npm run typecheck --prefix web` |
-| Compile production output | `KW_KERNEL_RELEASE=v0.2.0-261128-df6d726 npm run build --prefix web` |
+| Compile production output | `KW_WISP=/wisp/ KW_KERNEL_RELEASE=v0.2.0-261128-df6d726 npm run build --prefix web` |
 
 Use a new temporary `UNKERNEL_STATE_DIR` and a separate port when verifying account functions. Pass actual bootstrap credentials through the process environment or the installer prompt. Keep credentials, cookies, exported disks, database files and test state out of Git.
 

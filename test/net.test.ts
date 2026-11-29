@@ -260,6 +260,83 @@ test("fetchRoutes: TCP to a routed name on another port goes to the inner backen
 	assert.match(err!.message, /serves port 80 only/);
 });
 
+/** One HTTP/1.1 exchange with a routed name. `fetch` is the caller's stub. */
+async function httpViaRoute(req: string): Promise<string> {
+	const fr = fetchRoutes(undefined, { "deb.debian.org": "https://mirror.example/deb" });
+	const [ip] = await fr.lookup("deb.debian.org");
+	try {
+		return await new Promise<string>((resolve, reject) => {
+			let data = "";
+			const conn = fr.connect({ host: ip!, port: 80 }, {
+				onConnect() {},
+				onData(u) { data += Buffer.from(u).toString("latin1"); },
+				onEnd() {},
+				onDrain() {},
+				onClose(err) { if (err) reject(err); else resolve(data); },
+			});
+			conn.write(Buffer.from(req));
+			conn.end();
+		});
+	} finally {
+		fr.close();
+	}
+}
+
+test("fetchRoutes: a conditional request whose preflight fails is retried without it", async () => {
+	const seen: string[][] = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+		const headers = new Headers(init?.headers);
+		seen.push([...headers.keys()]);
+		if (headers.has("if-modified-since") || headers.has("if-none-match")) throw new TypeError("Failed to fetch");
+		const body = "-----BEGIN PGP SIGNED MESSAGE-----\n";
+		return new Response(body, { status: 200, headers: { "content-length": String(body.length) } });
+	}) as typeof fetch;
+	try {
+		const res = await httpViaRoute(
+			"GET /debian/dists/trixie/InRelease HTTP/1.1\r\nHost: deb.debian.org\r\n" +
+			"If-Modified-Since: Sat, 21 Nov 2026 09:15:44 GMT\r\nIf-None-Match: \"abc\"\r\nRange: bytes=0-15\r\nConnection: close\r\n\r\n");
+		assert.deepEqual(seen, [["if-modified-since", "if-none-match", "range"], []]);
+		assert.match(res, /^HTTP\/1\.1 200 /);
+		assert.match(res, /-----BEGIN PGP SIGNED MESSAGE-----/);
+	} finally {
+		globalThis.fetch = original;
+	}
+});
+
+test("fetchRoutes: a conditional request answered 503 is retried without it", async () => {
+	const seen: string[][] = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+		const headers = new Headers(init?.headers);
+		seen.push([...headers.keys()]);
+		if (headers.has("if-modified-since")) return new Response("no\n", { status: 503, headers: { "content-length": "3" } });
+		const body = "-----BEGIN PGP SIGNED MESSAGE-----\n";
+		return new Response(body, { status: 200, headers: { "content-length": String(body.length) } });
+	}) as typeof fetch;
+	try {
+		const res = await httpViaRoute(
+			"GET /debian/dists/trixie/InRelease HTTP/1.1\r\nHost: deb.debian.org\r\n" +
+			"If-Modified-Since: Sat, 21 Nov 2026 09:15:44 GMT\r\nConnection: close\r\n\r\n");
+		assert.deepEqual(seen, [["if-modified-since"], []]);
+		assert.match(res, /^HTTP\/1\.1 200 /);
+	} finally {
+		globalThis.fetch = original;
+	}
+});
+
+test("fetchRoutes: a plain GET that fails is still 503", async () => {
+	const original = globalThis.fetch;
+	globalThis.fetch = (async () => { throw new TypeError("Failed to fetch"); }) as typeof fetch;
+	try {
+		const res = await httpViaRoute("GET /debian/dists/trixie/InRelease HTTP/1.1\r\nHost: deb.debian.org\r\nConnection: close\r\n\r\n");
+		assert.match(res, /^HTTP\/1\.1 503 /);
+		assert.match(res, /fetch failed: Failed to fetch/);
+	} finally {
+		globalThis.fetch = original;
+	}
+});
+
 test("UDP flows that fail the same way are logged once", () => {
 	const logs: string[] = [];
 	const backend: Partial<NetBackend> = { udp(_a, ev) { ev.onClose(new Error("down")); return { send() {}, close() {} }; } };

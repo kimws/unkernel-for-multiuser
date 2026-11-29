@@ -12,6 +12,10 @@ Clone this repository and run the commands from its root. The web build uses a c
 ./start-server.sh
 ```
 
+`./stop-server.sh` stops whatever is listening on `PORT` (the default is `8080`). `./start-server.sh restart` stops the foreground server from this checkout and starts it again. Run either from another terminal while the server occupies the first.
+
+The server also answers `/wisp/` on the same port. That is the guest's TCP proxy, and it starts and stops with the web server, including a LaunchAgent or systemd service. The page build points the guest at it, so `apt` reaches `deb.debian.org` directly. The public proxy refuses any other page, and the CORS package mirror rejects Debian filenames that contain `+` or `~`.
+
 Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) and log in as `admin` with the initial password supplied during installation. Change that password under account settings. The installer prompts for the initial password only when the administrator has yet to be initialized. For unattended installation, supply `UNKERNEL_ADMIN_PASSWORD` through your secret manager or process environment. The service does not need this variable after initialization.
 
 The installer uses Node.js 24 or newer with npm. If these are unavailable, it installs and checksums an official Node.js 24 binary in `${XDG_DATA_HOME:-$HOME/.local/share}/unkernel-multiuser/node24`. This works on x86-64 Linux with glibc and on Intel and Apple silicon Macs. Other compatible hosts can supply Node.js and npm separately. On a minimal Debian, Ubuntu, Fedora, or Arch Linux system, use `./install.sh --system-packages` to install the download and extraction utilities through the system package manager. Git must be available to clone the repository.

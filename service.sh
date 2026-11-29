@@ -45,6 +45,69 @@ write_service_config() {
     UNKERNEL_NODE=$node_binary "$node_binary" "$root/deploy/service-config.mjs" "$platform" "$root" "$label" "$(id -un)"
 }
 
+wait_unloaded_darwin() {
+    i=0
+    while [ "$i" -lt 20 ]; do
+        if ! launchctl print "$target" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.25
+        i=$((i + 1))
+    done
+    return 0
+}
+
+wait_listening() {
+    port=${PORT:-8080}
+    i=0
+    while [ "$i" -lt 20 ]; do
+        if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.25
+        i=$((i + 1))
+    done
+    return 1
+}
+
+stop_foreground_on_port() {
+    port=${PORT:-8080}
+    pids=
+    if command -v lsof >/dev/null 2>&1; then
+        pids=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null || true)
+    fi
+    [ -n "$pids" ] || return 0
+    for pid in $pids; do
+        cmd=$(ps -ww -p "$pid" -o args= 2>/dev/null || true)
+        case "$cmd" in
+            *"$root/deploy/wisp-preload.mjs"*|*"$root/web/.output/server/index.mjs"*|*".output/server/index.mjs"*)
+                kill -TERM "$pid" 2>/dev/null || true
+                ;;
+            *)
+                die "Port $port is used by another process: $pid"
+                ;;
+        esac
+    done
+    i=0
+    while [ "$i" -lt 12 ]; do
+        alive=0
+        for pid in $pids; do
+            if kill -0 "$pid" 2>/dev/null; then
+                alive=1
+            fi
+        done
+        [ "$alive" = 0 ] && break
+        sleep 0.25
+        i=$((i + 1))
+    done
+    for pid in $pids; do
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+    done
+    sleep 0.25
+}
+
 if [ "$action" = install ]; then
     [ -f "$root/web/.output/server/index.mjs" ] || die 'Build the web server first with ./install.sh.'
     find_node || die 'Node.js 24 or newer is required. Run ./install.sh.'
@@ -63,19 +126,45 @@ case "$platform:$action" in
         launchctl print "$domain" >/dev/null || die 'Run this command from the logged-in macOS user session.'
         if launchctl print "$target" >/dev/null 2>&1; then
             launchctl bootout "$target"
+            wait_unloaded_darwin
         fi
+        stop_foreground_on_port
         install -m 0600 "$config" "$plist"
         launchctl enable "$target"
         launchctl bootstrap "$domain" "$plist"
+        launchctl kickstart -k "$target"
+        if ! wait_listening; then
+            die "Service $label started but is not listening on port ${PORT:-8080}. Check $UNKERNEL_STATE_DIR/service.stderr.log."
+        fi
         ;;
     Darwin:remove)
         if launchctl print "$target" >/dev/null 2>&1; then
             launchctl bootout "$target"
+            wait_unloaded_darwin
         fi
         rm -f -- "$plist"
         ;;
-    Darwin:restart) launchctl kickstart -k "$target" ;;
-    Darwin:status) launchctl print "$target" ;;
+    Darwin:restart)
+        [ -f "$plist" ] || die "Service $label is not installed. Run ./service.sh install first."
+        launchctl print "$domain" >/dev/null || die 'Run this command from the logged-in macOS user session.'
+        if launchctl print "$target" >/dev/null 2>&1; then
+            launchctl kickstart -k "$target"
+        else
+            stop_foreground_on_port
+            launchctl enable "$target"
+            launchctl bootstrap "$domain" "$plist"
+            launchctl kickstart -k "$target"
+        fi
+        if ! wait_listening; then
+            die "Service $label restarted but is not listening on port ${PORT:-8080}."
+        fi
+        ;;
+    Darwin:status)
+        if [ ! -f "$plist" ] && ! launchctl print "$target" >/dev/null 2>&1; then
+            die "Service $label is not installed. Run ./service.sh install first."
+        fi
+        launchctl print "$target"
+        ;;
     Linux:install)
         sudo install -m 0644 "$config" "$unit"
         sudo systemctl daemon-reload
@@ -89,11 +178,15 @@ case "$platform:$action" in
             sudo systemctl daemon-reload
         fi
         ;;
-    Linux:restart) sudo systemctl restart "$label" ;;
+    Linux:restart)
+        [ -e "$unit" ] || die "Service $label is not installed. Run ./service.sh install first."
+        sudo systemctl restart "$label"
+        ;;
     Linux:status) systemctl --no-pager status "$label" ;;
 esac
 
 case "$action" in
     install) printf 'Registered %s. Run ./service.sh status to check it.\n' "$label" ;;
+    restart) printf 'Restarted %s.\n' "$label" ;;
     remove) printf 'Removed %s. Account data remains in its state directory.\n' "$label" ;;
 esac
