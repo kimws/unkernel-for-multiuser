@@ -25,6 +25,12 @@ function unitQuote(value) {
 	return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%")}"`;
 }
 
+// User= does not use shell quoting. A quoted account name makes systemd exit 217/USER.
+function systemdUser(value) {
+	if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,30}\$?$/.test(value)) throw new Error("The account name cannot be used in a systemd unit");
+	return value;
+}
+
 if (platform === "Darwin") {
 	const entries = Object.entries(environment).map(([key, value]) => `  <key>${key}</key><string>${xml(value)}</string>`);
 	process.stdout.write(`<?xml version="1.0" encoding="UTF-8"?>
@@ -55,7 +61,7 @@ After=network.target
 
 [Service]
 Type=exec
-User=${unitQuote(user)}
+User=${systemdUser(user)}
 ExecStart=:/bin/sh ${unitQuote(server)}
 ${entries.join("\n")}
 Restart=on-failure
