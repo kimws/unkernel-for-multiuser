@@ -118,4 +118,36 @@ test("accounts isolate, restore and delete their data disk; admins can inspect d
 	assert.equal((await call("disk", "GET", resumed)).status, 401);
 	assert.equal((await call("login", "POST", undefined, { id: "alice", password: changed })).status, 401);
 	assert.deepEqual(await readdir(join(root, "disks")), []);
+
+	// UNKERNEL_ORIGIN stays authoritative. A forwarded scheme cannot widen it.
+	const pinned = await accountApi(new Request("http://unkernel.kimws.com/api/accounts/login", {
+		method: "POST",
+		headers: { origin: "https://unkernel.kimws.com", "x-forwarded-proto": "https", "content-type": "application/json" },
+		body: JSON.stringify({ id: "admin", password: changed }),
+	}));
+	assert.equal(pinned.status, 403);
+
+	// Cloudflare Tunnel terminates TLS and forwards HTTP. The browser origin is
+	// https on the same host, and X-Forwarded-Host must not choose that host.
+	const savedOrigin = process.env.UNKERNEL_ORIGIN;
+	delete process.env.UNKERNEL_ORIGIN;
+	try {
+		const login = (target: string, sent: string, extra?: Record<string, string>) => accountApi(new Request(target + "/api/accounts/login", {
+			method: "POST",
+			headers: { origin: sent, "content-type": "application/json", ...extra },
+			body: JSON.stringify({ id: "admin", password: changed }),
+		}));
+		assert.equal((await login("http://unkernel.kimws.com", "https://evil.example", { "x-forwarded-proto": "https", "x-forwarded-host": "evil.example" })).status, 403);
+		assert.equal((await login("http://127.0.0.1:8080", "https://unkernel.kimws.com", { "x-forwarded-proto": "https", "x-forwarded-host": "unkernel.kimws.com" })).status, 403);
+		assert.equal((await login("http://unkernel.kimws.com", "https://unkernel.kimws.com")).status, 403);
+		assert.equal((await login("http://unkernel.kimws.com", "https://unkernel.kimws.com", { "x-forwarded-proto": "http" })).status, 403);
+		const proxied = await login("http://unkernel.kimws.com", "https://unkernel.kimws.com", { "x-forwarded-proto": "https, http" });
+		assert.equal(proxied.status, 200);
+		assert.match(proxied.headers.get("set-cookie") ?? "", /Secure/);
+		const local = await login("http://127.0.0.1:8080", "http://127.0.0.1:8080");
+		assert.equal(local.status, 200);
+		assert.doesNotMatch(local.headers.get("set-cookie") ?? "", /Secure/);
+	} finally {
+		process.env.UNKERNEL_ORIGIN = savedOrigin;
+	}
 });

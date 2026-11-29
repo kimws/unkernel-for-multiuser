@@ -33,14 +33,37 @@ function accounts() {
 	});
 }
 
-function allowedOrigin(url: URL): string {
+// One host[:port]. Not used to accept X-Forwarded-Host: a page can set that header.
+const HOST_RE = /^(\[(?:[a-f0-9:.]+)\]|(?:[a-z0-9_-]+\.)*[a-z0-9_-]+|(?:\d{1,3}\.){3}\d{1,3})(:\d{1,5})?$/;
+
+function configuredOrigin(): string | undefined {
 	const configured = process.env.UNKERNEL_ORIGIN;
-	if (!configured) return url.origin;
+	if (!configured) return undefined;
 	const parsed = new URL(configured);
 	if (!/^https?:$/.test(parsed.protocol) || parsed.origin !== configured) {
 		throw new Error("UNKERNEL_ORIGIN must be an HTTP(S) origin without a path or trailing slash.");
 	}
 	return parsed.origin;
+}
+
+// TLS ends at a reverse proxy (Cloudflare Tunnel forwards here over HTTP).
+// The browser origin is then https on this request's own host. The scheme
+// comes from X-Forwarded-Proto; the host is the one the server already used.
+function proxyOrigin(url: URL, req: Request): string | undefined {
+	if (url.protocol !== "http:") return undefined;
+	const proto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+	if (proto !== "https") return undefined;
+	const host = url.host.toLowerCase();
+	if (!HOST_RE.test(host)) return undefined;
+	const parsed = new URL(`https://${host}`);
+	return parsed.hostname === url.hostname ? parsed.origin : undefined;
+}
+
+function allowedOrigin(url: URL, req: Request): string {
+	const configured = configuredOrigin();
+	if (configured) return configured;
+	const forwarded = proxyOrigin(url, req);
+	return forwarded && req.headers.get("origin") === forwarded ? forwarded : url.origin;
 }
 
 function cookie(req: Request): string | undefined {
@@ -140,7 +163,7 @@ async function route(req: Request, url: URL): Promise<Response> {
 	if (!enabled) {
 		return action === "session" ? reply({ enabled, user: null }) : reply({ message: "Accounts are disabled." }, 404);
 	}
-	const origin = allowedOrigin(url);
+	const origin = allowedOrigin(url, req);
 	if (req.method !== "GET" && req.headers.get("origin") !== origin) throw new AccountError(403, "Cross-origin request rejected.");
 
 	const store = await accounts();
