@@ -86,9 +86,49 @@ test("accounts isolate, restore and delete their data disk; admins can inspect d
 	assert.equal(stored.status, 204);
 	const etag = stored.headers.get("etag");
 	assert.ok(etag && etag !== '"0"');
-	const updated = await call("disk", "PUT", alice, exportDisk(3), { "if-match": etag });
+	const updated = await call("disk", "PUT", alice, exportDisk(3), {
+		"if-match": etag,
+		"x-unkernel-next-revision": "11111111-2222-4333-8444-555555555555",
+	});
 	assert.equal(updated.status, 204);
+	assert.equal(updated.headers.get("etag"), '"11111111-2222-4333-8444-555555555555"');
+	// Retrying the same next-revision after a lost response succeeds idempotently instead of failing with 412.
+	const retried = await call("disk", "PUT", alice, exportDisk(3), {
+		"if-match": etag,
+		"x-unkernel-next-revision": "11111111-2222-4333-8444-555555555555",
+	});
+	assert.equal(retried.status, 204);
+	assert.equal(retried.headers.get("etag"), updated.headers.get("etag"));
 	assert.equal((await call("disk", "PUT", alice, blob, { "if-match": etag })).status, 412);
+	assert.equal((await call("disk", "PUT", alice, blob, {
+		"if-match": etag,
+		"x-unkernel-next-revision": "22222222-2222-4333-8444-555555555555",
+	})).status, 412);
+
+	// Chunked upload assembles slices (and supports retrying a partial slice) under one next-revision.
+	const chunkDisk = exportDisk(5);
+	const chunkBytes = await chunkDisk.bytes();
+	const mid = Math.floor(chunkBytes.length / 2);
+	const uploadId = "33333333-2222-4333-8444-555555555555";
+	const chunkNextRev = "44444444-2222-4333-8444-555555555555";
+	const part1 = await call("disk", "PUT", alice, new Blob([chunkBytes.subarray(0, mid)]), {
+		"if-match": updated.headers.get("etag")!,
+		"x-unkernel-next-revision": chunkNextRev,
+		"x-unkernel-upload-id": uploadId,
+		"x-unkernel-upload-offset": "0",
+		"x-unkernel-upload-final": "0",
+	});
+	assert.equal(part1.status, 204);
+	// Overwriting from an earlier offset truncates cleanly before appending the rest.
+	const part2 = await call("disk", "PUT", alice, new Blob([chunkBytes.subarray(mid - 4)]), {
+		"if-match": updated.headers.get("etag")!,
+		"x-unkernel-next-revision": chunkNextRev,
+		"x-unkernel-upload-id": uploadId,
+		"x-unkernel-upload-offset": String(mid - 4),
+		"x-unkernel-upload-final": "1",
+	});
+	assert.equal(part2.status, 204);
+	assert.equal(part2.headers.get("etag"), `"${chunkNextRev}"`);
 	assert.equal((await call("disk", "GET", other)).status, 204);
 
 	const result = await call("admin", "GET", admin);
@@ -107,8 +147,8 @@ test("accounts isolate, restore and delete their data disk; admins can inspect d
 	assert.equal((await call("disk", "GET", alice)).status, 401);
 	const resumed = await session(await call("login", "POST", undefined, { id: "alice", password }), 200);
 	const read = await call("disk", "GET", resumed);
-	assert.equal(read.headers.get("etag"), updated.headers.get("etag"));
-	assert.deepEqual(await read.bytes(), await exportDisk(3).bytes());
+	assert.equal(read.headers.get("etag"), part2.headers.get("etag"));
+	assert.deepEqual(await read.bytes(), await exportDisk(5).bytes());
 
 	const secondSession = await session(await call("login", "POST", undefined, { id: "alice", password }), 200);
 	assert.equal((await call("password", "POST", resumed, { currentPassword: password, newPassword: changed })).status, 200);

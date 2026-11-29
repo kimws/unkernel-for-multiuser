@@ -105,11 +105,116 @@ export async function getDisk(key: string): Promise<{ blob: Blob | null; revisio
 	return { blob: response.status === 204 ? null : await response.blob(), revision };
 }
 
-export async function saveDisk(key: string, blob: Blob, revision: string): Promise<string> {
-	const response = await request("disk", {
-		method: "PUT",
-		headers: { ...accountHeaders(key), "Content-Type": "application/gzip", "If-Match": revision },
-		body: blob,
+const DISK_CHUNK_BYTES = 24 * 1024 * 1024;
+const RETRY_DELAYS_MS = [600, 1500, 3000];
+
+/** RFC 4122 v4 UUID without requiring a secure context (plain HTTP LAN works too). */
+export function newDiskRevisionId(): string {
+	const b = crypto.getRandomValues(new Uint8Array(16));
+	b[6] = (b[6]! & 0x0f) | 0x40;
+	b[8] = (b[8]! & 0x3f) | 0x80;
+	const h = Array.from(b, (x) => x.toString(16).padStart(2, "0"));
+	return `${h.slice(0, 4).join("")}-${h.slice(4, 6).join("")}-${h.slice(6, 8).join("")}-${h.slice(8, 10).join("")}-${h.slice(10).join("")}`;
+}
+
+function isTransientUploadError(err: unknown): boolean {
+	if (err instanceof AccountError) {
+		if (err.status === 429 || err.status === 502 || err.status === 503 || err.status === 504) return true;
+		if (err.status === 409 && /in progress|expired/i.test(err.message)) return true;
+		return false;
+	}
+	return err instanceof TypeError;
+}
+
+function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+			return;
+		}
+		const onAbort = () => {
+			clearTimeout(timer);
+			reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
 	});
-	return diskRevision(response);
+}
+
+async function putDiskSlice(
+	key: string,
+	body: Blob,
+	revision: string,
+	nextRevision: string,
+	signal?: AbortSignal,
+	chunk?: { id: string; offset: number; final: boolean },
+): Promise<Response> {
+	const headers: Record<string, string> = {
+		...accountHeaders(key),
+		"Content-Type": "application/gzip",
+		"If-Match": revision,
+		"X-Unkernel-Next-Revision": nextRevision,
+	};
+	if (chunk) {
+		headers["X-Unkernel-Upload-Id"] = chunk.id;
+		headers["X-Unkernel-Upload-Offset"] = String(chunk.offset);
+		headers["X-Unkernel-Upload-Final"] = chunk.final ? "1" : "0";
+	}
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await request("disk", { method: "PUT", headers, body, signal });
+		} catch (err) {
+			if (signal?.aborted || attempt >= RETRY_DELAYS_MS.length || !isTransientUploadError(err)) throw err;
+			// A chunked session that expired (e.g. server restarted) must restart from offset 0.
+			if (chunk && chunk.offset > 0 && err instanceof AccountError && err.status === 409 && /expired/i.test(err.message)) {
+				throw err;
+			}
+			await waitMs(RETRY_DELAYS_MS[attempt]!, signal);
+		}
+	}
+}
+
+export interface SaveDiskOptions {
+	nextRevision?: string;
+	signal?: AbortSignal;
+	onProgress?: (sentBytes: number, totalBytes: number) => void;
+}
+
+export async function saveDisk(key: string, blob: Blob, revision: string, options: SaveDiskOptions = {}): Promise<string> {
+	const currentId = /^"([a-f0-9-]{36}|0)"$/.exec(revision)?.[1];
+	let nextRevision = options.nextRevision ?? newDiskRevisionId();
+	if (nextRevision === currentId) nextRevision = newDiskRevisionId();
+	const { signal, onProgress } = options;
+	onProgress?.(0, blob.size);
+	if (blob.size <= DISK_CHUNK_BYTES) {
+		const response = await putDiskSlice(key, blob, revision, nextRevision, signal);
+		onProgress?.(blob.size, blob.size);
+		return diskRevision(response);
+	}
+	for (let restart = 0; ; restart++) {
+		const uploadId = newDiskRevisionId();
+		try {
+			let lastResponse: Response | undefined;
+			for (let offset = 0; offset < blob.size; offset += DISK_CHUNK_BYTES) {
+				const end = Math.min(offset + DISK_CHUNK_BYTES, blob.size);
+				const final = end >= blob.size;
+				lastResponse = await putDiskSlice(key, blob.slice(offset, end, "application/gzip"), revision, nextRevision, signal, {
+					id: uploadId,
+					offset,
+					final,
+				});
+				onProgress?.(end, blob.size);
+			}
+			return diskRevision(lastResponse!);
+		} catch (err) {
+			if (restart < 2 && err instanceof AccountError && err.status === 409 && /expired/i.test(err.message)) {
+				await waitMs(600, signal);
+				continue;
+			}
+			throw err;
+		}
+	}
 }

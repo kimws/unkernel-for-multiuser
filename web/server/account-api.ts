@@ -2,7 +2,7 @@
 // Copyright (C) 2026 unkernel contributors
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
-import { putImage } from "./account-images.ts";
+import { clearStagedUpload, putImage } from "./account-images.ts";
 import { AccountError, AccountStore, SESSION_MAX_AGE, defaultAccountState } from "./account-store.ts";
 
 const PREFIX = "/api/accounts/";
@@ -191,6 +191,7 @@ async function route(req: Request, url: URL): Promise<Response> {
 		throw new AccountError(409, "The active account changed. Reload the page to continue.");
 	}
 	if (action === "logout") {
+		await clearStagedUpload(account.user.key);
 		store.logout(account);
 		return empty(sessionCookie(origin));
 	}
@@ -202,6 +203,7 @@ async function route(req: Request, url: URL): Promise<Response> {
 	if (account.user.mustChangePassword) throw new AccountError(403, "Change the initial administrator password to continue.");
 	if (action === "delete") {
 		const data = await readJSON(req);
+		await clearStagedUpload(account.user.key);
 		await store.delete(account, stringField(data, "password", 1, 128));
 		return empty(sessionCookie(origin));
 	}

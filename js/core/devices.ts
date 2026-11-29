@@ -230,6 +230,8 @@ export interface DiskState {
 	overlayBlocks?: number;
 	/** CowDisk: bytes of block data held in memory. */
 	memBytes?: number;
+	/** CowDisk: monotonic count of write/discard operations applied so far. */
+	writeSeq?: number;
 	/** CowDisk with a store: blocks the store holds, its name, whether it was seeded now, and its identity. */
 	storedBlocks?: number;
 	store?: string;
@@ -251,6 +253,7 @@ export function diskState(d: BlockDevice, index: number, kind: string): DiskStat
 	if (d instanceof CowDisk) {
 		s.overlayBlocks = d.overlayBlocks;
 		s.memBytes = d.memBytes;
+		s.writeSeq = d.writeSeq;
 		if (d.store) {
 			s.storedBlocks = d.stored.size;
 			s.store = d.store.name;

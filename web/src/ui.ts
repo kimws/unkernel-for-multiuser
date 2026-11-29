@@ -690,6 +690,7 @@ export function createUi(cfg: Config) {
 		if (KW.beforeReboot && (KW.accountManaged || isRunning($.get()))) {
 			ui.toast("Saving disks…");
 			KW.beforeReboot().then(go, (e: unknown) => {
+				rebooting = false;
 				if (KW.accountManaged) ui.toast(`Reboot stopped: ${e instanceof Error ? e.message : String(e)}`, { ms: 8000 });
 				else go();
 			});

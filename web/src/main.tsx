@@ -74,16 +74,28 @@ if (accountDisk) {
 const ui = createUi(cfg);
 KW.ui = ui;
 let accountEnding = false;
-let stopAccount: ((save: boolean) => Promise<void>) | undefined;
-const exitAccount = (save: boolean) => {
+let accountRuntime: import("./boot.ts").AccountRuntime | undefined;
+const saveAndPowerOff = (onStep?: (status: string) => void) => {
 	accountEnding = true;
-	return stopAccount?.(save) ?? Promise.resolve();
+	return accountRuntime?.saveAndPowerOff(onStep) ?? Promise.resolve();
 };
+const stopWithoutSaving = () => {
+	accountEnding = true;
+	return accountRuntime?.stopWithoutSaving() ?? Promise.resolve();
+};
+const prepareForDeletion = async () => accountRuntime ? accountRuntime.prepareForDeletion() : () => {};
 // Rendered at once (it replaces index.html's static desktop, which it draws
 // the same), so boot.ts finds the terminal's element.
 flushSync(() => root.render(<>
 	<App />
-	{accountUser && <AccountPanel user={accountUser} saveAndPowerOff={() => exitAccount(true)} powerOffForDeletion={() => exitAccount(false)} />}
+	{accountUser && (
+		<AccountPanel
+			user={accountUser}
+			saveAndPowerOff={saveAndPowerOff}
+			stopWithoutSaving={stopWithoutSaving}
+			prepareForDeletion={prepareForDeletion}
+		/>
+	)}
 </>));
 initDrop();
 
@@ -160,7 +172,7 @@ if (ui.state() !== "error") {
 		}
 		clearTimeout(timer);
 		if (accountEnding) return;
-		stopAccount = mod.start(accountUser && accountDisk ? { key: accountUser.key, ...accountDisk } : undefined);
+		accountRuntime = mod.start(accountUser && accountDisk ? { key: accountUser.key, ...accountDisk } : undefined);
 		accountDisk = null;
 	}, (e: Error) => ui.fail("preflight", `Feature check crashed: ${e.message}`, e.stack));
 }

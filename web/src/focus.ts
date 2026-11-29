@@ -30,7 +30,7 @@ const FIELDS = "input, select, textarea, [contenteditable]";
 /** The system apps (sysapps.ts .kw-app), every modal <dialog> (#confirm, #paste: Dialog.tsx), the launcher. */
 const SURFACES = ".kw-app, dialog, #launcher";
 /** The Dock (#dock), the top bar, an open menu (Menu.tsx), the Dock's group stack (DockStack.tsx) or the top bar's popovers (ControlCenter.tsx), all in portals on <body>. */
-const BARS = "#dock, #topbar, [role=menu], #dock-stack, #tb-cc, #tb-res";
+const BARS = "#dock, #topbar, [role=menu], #dock-stack, #tb-cc, #tb-res, #account-trigger";
 /** The toast's button, the Resume card's. */
 const CARDS = "#toast, #resume-card";
 /**
@@ -38,7 +38,7 @@ const CARDS = "#toast, #resume-card";
  * Not the paste dialog, the launcher, the cards or fields: they lead into the
  * machine (a paste, a launch, Continue, the Display's soft keyboard).
  */
-const CHROME = `.kw-app, #confirm, ${BARS}`;
+const CHROME = `.kw-app, #confirm, #account-panel, ${BARS}`;
 
 type Target = EventTarget | Element | null | undefined;
 const el = (t: Target): Element | null => (t && typeof (t as Element).closest === "function" ? (t as Element) : null);

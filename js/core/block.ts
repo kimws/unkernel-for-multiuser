@@ -500,6 +500,8 @@ export class CowDisk implements BlockDevice {
 	identity?: string;
 	/** Write generation (snapshotState): bumped by the first write after open() and after each snapshotSeal(). */
 	gen = 0;
+	/** Monotonic count of write/discard operations applied to this CowDisk. */
+	writeSeq = 0;
 	/** The generation the store has (StoreIndex.gen, then each committed save). */
 	storedGen = 0;
 	/** From the store: its id (StoreIndex.uid) and identity. */
@@ -712,6 +714,7 @@ export class CowDisk implements BlockDevice {
 
 	/** A write is submitted: the first one after open() or a seal starts a new generation. */
 	#touch(): void {
+		this.writeSeq++;
 		if (!this.#sealed) return;
 		this.#sealed = false;
 		this.gen++;
@@ -950,8 +953,9 @@ export class CowDisk implements BlockDevice {
 	 * gzipBlob() compresses them). Reads the store in batches. The base must
 	 * be a ZeroBase or a SparseBase.
 	 */
-	async exportParts({ batch = 256 }: { batch?: number } = {}): Promise<{ size: number; blocks: number; parts: BlobPart[] }> {
+	async exportParts({ batch = 256 }: { batch?: number } = {}): Promise<{ size: number; blocks: number; parts: BlobPart[]; writeSeq: number }> {
 		if (!this.base.zero && !this.base.keys) throw new Error("export needs a zero or sparse base");
+		const writeSeq = this.writeSeq;
 		const keys = new Set([...(this.base.keys?.() ?? []), ...this.stored, ...this.mem.keys()]);
 		const sorted = [...keys].sort((a, b) => a - b);
 		const indices: number[] = [], parts: BlobPart[] = [];
@@ -976,7 +980,7 @@ export class CowDisk implements BlockDevice {
 			if (list.length) parts.push(new Blob(list));
 		}
 		const head = kwsparseHeader(this.size, BLOCK, indices) as Uint8Array<ArrayBuffer>;
-		return { size: this.size, blocks: indices.length, parts: [head, ...parts] };
+		return { size: this.size, blocks: indices.length, parts: [head, ...parts], writeSeq };
 	}
 }
 

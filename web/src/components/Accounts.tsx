@@ -1,15 +1,39 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 unkernel contributors
 
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
 	changePassword, deleteAccount, listAccounts, signIn, signOut, signUp,
 	type AccountUser, type AdminAccount,
 } from "../accounts.ts";
 import { fmtSize } from "../format.ts";
+import { KW } from "../kw.ts";
 import { Dialog } from "./Dialog.tsx";
-import { Mark } from "./icons.tsx";
+import { ChevronIcon, DiskIcon, Mark, PowerIcon } from "./icons.tsx";
+import { Menu, type MenuClose, type MenuEntry } from "./Menu.tsx";
 import "./accounts.css";
+
+export type AccountView = "signout" | "password" | "delete" | "admin";
+
+const UserIcon = () => (
+	<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+		<circle cx="12" cy="8" r="4" />
+		<path d="M4.5 20a7.5 7.5 0 0 1 15 0" />
+	</svg>
+);
+
+const LockIcon = () => (
+	<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+		<rect x="4" y="11" width="16" height="10" rx="2" />
+		<path d="M8 11V7a4 4 0 0 1 8 0v4" />
+	</svg>
+);
+
+const TrashIcon = () => (
+	<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+		<path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14M10 11v6M14 11v6" />
+	</svg>
+);
 
 function useAccountAction() {
 	const running = useRef(false);
@@ -20,15 +44,17 @@ function useAccountAction() {
 		setMessage("");
 		setError("");
 	}
-	async function run(label: string, action: () => Promise<void>) {
-		if (running.current) return;
+	async function run(label: string, action: (step: (status: string) => void) => Promise<void>): Promise<boolean> {
+		if (running.current) return false;
 		running.current = true;
 		clear();
 		setPending(label);
 		try {
-			await action();
+			await action(setPending);
+			return true;
 		} catch (reason) {
 			setError(reason instanceof Error ? reason.message : "Account request failed.");
+			return false;
 		} finally {
 			running.current = false;
 			setPending("");
@@ -52,9 +78,10 @@ function value(fields: FormData, name: string): string {
 	return String(fields.get(name) ?? "");
 }
 
-function PasswordForm({ busy, submit }: {
+function PasswordForm({ busy, submit, onCancel }: {
 	busy: boolean;
 	submit: (currentPassword: string, newPassword: string, confirm: string, reset: () => void) => void;
+	onCancel?: () => void;
 }) {
 	function onSubmit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -66,9 +93,12 @@ function PasswordForm({ busy, submit }: {
 		<form className="account-form" onSubmit={onSubmit}>
 			<label>Current password<input name="current" type="password" autoComplete="current-password" required maxLength={128} /></label>
 			<label>New password<input name="new" type="password" autoComplete="new-password" aria-describedby="account-password-length" required minLength={10} maxLength={128} /></label>
-			<p id="account-password-length" className="account-hint">Use at least 10 characters.</p>
+			<p id="account-password-length" className="account-hint">Use at least 10 characters. Other signed-in sessions for this account will be signed out.</p>
 			<label>Confirm new password<input name="confirm" type="password" autoComplete="new-password" required minLength={10} maxLength={128} /></label>
-			<button className="btn btn-primary" type="submit" disabled={busy}>Change password</button>
+			<div className="account-actions">
+				{onCancel && <button className="btn" type="button" disabled={busy} onClick={onCancel}>Close</button>}
+				<button className="btn btn-primary" type="submit" disabled={busy}>Change password</button>
+			</div>
 		</form>
 	);
 }
@@ -80,7 +110,7 @@ function submitPassword(user: AccountUser, action: AccountAction, reload: boolea
 			await changePassword(user.key, currentPassword, newPassword);
 			reset();
 			if (reload) location.reload();
-			else action.setMessage("Password changed.");
+			else action.setMessage("Password changed successfully.");
 		});
 	};
 }
@@ -149,6 +179,13 @@ export function AccountGate({ initialUser, error }: { initialUser: AccountUser |
 				<h1 id="account-gate-title">{title}</h1>
 				{body}
 				<ActionStatus action={action} />
+				<footer className="account-license">
+					<span>Open source: GPL-2.0-or-later / MIT</span>
+					<span>·</span>
+					<a href="/licenses.md" target="_blank" rel="noopener">Licenses</a>
+					<span>·</span>
+					<a href="https://github.com/kimws/unkernel-for-multiuser" target="_blank" rel="noopener">Source</a>
+				</footer>
 			</section>
 		</main>
 	);
@@ -179,78 +216,264 @@ function AccountList({ users }: { users: AdminAccount[] | null }) {
 	);
 }
 
-export function AccountPanel({ user, saveAndPowerOff, powerOffForDeletion }: {
+const VIEW_TITLE: Record<AccountView, string> = {
+	signout: "Sign out",
+	password: "Change password",
+	delete: "Delete account",
+	admin: "Users and data disks",
+};
+
+export function AccountPanel({
+	user,
+	saveAndPowerOff,
+	stopWithoutSaving,
+	prepareForDeletion,
+}: {
 	user: AccountUser;
-	saveAndPowerOff: () => Promise<void>;
-	powerOffForDeletion: () => Promise<void>;
+	saveAndPowerOff: (onStep?: (status: string) => void) => Promise<void>;
+	stopWithoutSaving: () => Promise<void>;
+	prepareForDeletion: () => Promise<() => void>;
 }) {
-	const [open, setOpen] = useState(false);
-	const [view, setView] = useState<"account" | "admin" | "delete">("account");
+	const triggerRef = useRef<HTMLButtonElement>(null);
+	const signOutBtnRef = useRef<HTMLButtonElement>(null);
+	const onTrigger = useRef(false);
+	const swallow = useRef(0);
+	const [menuAnchor, setMenuAnchor] = useState<{ kb: boolean; at: DOMRect } | null>(null);
+	const [activeView, setActiveView] = useState<AccountView | null>(null);
+	const [saveFailedOnce, setSaveFailedOnce] = useState(false);
+	const [confirmDiscard, setConfirmDiscard] = useState(false);
 	const [users, setUsers] = useState<AdminAccount[] | null>(null);
 	const action = useAccountAction();
 	const busy = !!action.pending;
+
 	function refreshUsers() {
 		void action.run("Loading accounts…", async () => setUsers(await listAccounts(user.key)));
 	}
+
+	function openView(next: AccountView = "signout") {
+		if (busy) return;
+		if (next === "delete" && user.admin) return;
+		if (next === "admin" && !user.admin) return;
+		setMenuAnchor(null);
+		action.clear();
+		setSaveFailedOnce(false);
+		setConfirmDiscard(false);
+		setActiveView(next);
+		if (next === "admin") {
+			void action.run("Loading accounts…", async () => setUsers(await listAccounts(user.key)));
+		}
+	}
+
+	useEffect(() => {
+		KW.openAccount = openView;
+		return () => {
+			if (KW.openAccount === openView) delete KW.openAccount;
+		};
+	});
+
+	useEffect(() => {
+		if (activeView === "signout" && !busy) {
+			signOutBtnRef.current?.focus();
+		}
+	}, [activeView, busy]);
+
+	useEffect(() => {
+		if (!menuAnchor) return;
+		const down = (e: PointerEvent) => { onTrigger.current = !!triggerRef.current?.contains(e.target as Node); };
+		addEventListener("pointerdown", down, true);
+		return () => removeEventListener("pointerdown", down, true);
+	}, [menuAnchor]);
+
+	function closeMenu(how: MenuClose) {
+		const kb = menuAnchor?.kb;
+		setMenuAnchor(null);
+		if (how === "away") {
+			if (onTrigger.current) swallow.current = performance.now();
+			onTrigger.current = false;
+			return;
+		}
+		if (how === "key" && kb) triggerRef.current?.focus({ preventScroll: true });
+	}
+
+	function closeDialog() {
+		if (busy) return;
+		setActiveView(null);
+		setSaveFailedOnce(false);
+		setConfirmDiscard(false);
+		setUsers(null);
+		action.clear();
+	}
+
 	function logout() {
-		void action.run("Powering off Linux and saving your data disk…", async () => {
-			await saveAndPowerOff();
+		setConfirmDiscard(false);
+		void action.run("Powering off Linux and saving your data disk…", async (step) => {
+			await saveAndPowerOff(step);
+			step("Signing out…");
+			await signOut(user.key);
+			location.reload();
+		}).then((ok) => {
+			if (!ok) setSaveFailedOnce(true);
+		});
+	}
+
+	function forceLogoutWithoutSaving() {
+		void action.run("Discarding unsaved changes and signing out…", async () => {
+			await stopWithoutSaving();
 			await signOut(user.key);
 			location.reload();
 		});
 	}
+
 	function remove(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		const password = value(new FormData(event.currentTarget), "password");
-		void action.run("Powering off Linux and deleting your account…", async () => {
-			await powerOffForDeletion();
-			await deleteAccount(user.key, password);
+		void action.run("Verifying password and deleting your account…", async (step) => {
+			const resumeCheckpoints = await prepareForDeletion();
+			try {
+				await deleteAccount(user.key, password);
+			} catch (err) {
+				resumeCheckpoints();
+				throw err;
+			}
+			step("Stopping Linux desktop…");
+			await stopWithoutSaving();
 			location.reload();
 		});
 	}
-	function close() {
-		if (!busy) {
-			setOpen(false);
-			setView("account");
-			setUsers(null);
-			action.clear();
-		}
-	}
+
+	const menuItems: MenuEntry[] = [
+		{ id: "account-menu-signout", label: "Save and sign out…", icon: <PowerIcon />, run: () => openView("signout") },
+		{ id: "account-menu-password", label: "Change password…", icon: <LockIcon />, run: () => openView("password") },
+		...(user.admin ? [{ id: "account-menu-admin", label: "Users and data disks…", icon: <DiskIcon size={13} />, run: () => openView("admin") }] : []),
+		...(!user.admin ? [null, { id: "account-menu-delete", label: "Delete account…", icon: <TrashIcon />, run: () => openView("delete") }] : []),
+	];
+
 	return (
 		<>
-			<button className="btn account-trigger" type="button" aria-haspopup="dialog" aria-expanded={open}
-				onClick={() => setOpen(true)}>Account</button>
-			<Dialog id="account-panel" open={open} onCancel={close} labelledBy="account-panel-title" className="account-panel" size="sheet">
-				<div className="account-panel-content">
-					<header className="account-panel-header">
-						<div><h2 id="account-panel-title">Account</h2><p className="account-hint">{user.name} · {user.id}</p></div>
-						<button className="btn" type="button" onClick={close} disabled={busy}>Close</button>
-					</header>
-					{user.admin && <nav className="account-actions" aria-label="Account views">
-						<button className="btn" type="button" aria-pressed={view === "account"} onClick={() => { action.clear(); setView("account"); }} disabled={busy}>My account</button>
-						<button className="btn" type="button" aria-pressed={view === "admin"} onClick={() => { setView("admin"); refreshUsers(); }} disabled={busy}>Users and data disks</button>
-					</nav>}
-					{view === "account" && <>
-						<PasswordForm busy={busy} submit={submitPassword(user, action, false)} />
-						<div className="account-actions">
-							<button className="btn" type="button" disabled={busy} onClick={logout}>Save and sign out</button>
-							{!user.admin && <button className="btn btn-danger" type="button" disabled={busy} onClick={() => { action.clear(); setView("delete"); }}>Delete account</button>}
-						</div>
-					</>}
-					{view === "admin" && <>
-						<button className="btn" type="button" onClick={refreshUsers} disabled={busy}>Refresh list</button>
-						<AccountList users={users} />
-					</>}
-					{view === "delete" && <form className="account-form" onSubmit={remove}>
-						<p className="account-hint">Deleting your account permanently deletes its saved Linux data disk.</p>
-						<label>Current password<input name="password" type="password" autoComplete="current-password" required maxLength={128} /></label>
-						<div className="account-actions">
-							<button className="btn" type="button" disabled={busy} onClick={() => { action.clear(); setView("account"); }}>Cancel</button>
-							<button className="btn btn-danger" type="submit" disabled={busy}>Permanently delete account</button>
-						</div>
-					</form>}
-					<ActionStatus action={action} />
-				</div>
+			<button
+				ref={triggerRef}
+				id="account-trigger"
+				className="btn account-trigger"
+				type="button"
+				title={`Account: ${user.name} (${user.id})`}
+				aria-label={`Account menu: ${user.id}`}
+				aria-haspopup="menu"
+				aria-expanded={!!menuAnchor}
+				aria-controls={menuAnchor ? "account-menu" : undefined}
+				onMouseDown={(e) => e.preventDefault()}
+				onKeyDown={(e) => {
+					if (e.key === "ArrowDown" && !menuAnchor && triggerRef.current) {
+						e.preventDefault();
+						setMenuAnchor({ kb: true, at: triggerRef.current.getBoundingClientRect() });
+					}
+				}}
+				onClick={(e) => {
+					if (performance.now() - swallow.current < 1500) { swallow.current = 0; return; }
+					if (menuAnchor) closeMenu("key");
+					else if (triggerRef.current) setMenuAnchor({ kb: e.detail === 0, at: triggerRef.current.getBoundingClientRect() });
+				}}>
+				<UserIcon />
+				<span className="account-trigger-id">{user.id}</span>
+				<ChevronIcon size={11} className="account-trigger-chevron" />
+			</button>
+
+			{menuAnchor && (
+				<Menu
+					id="account-menu"
+					label={`Account: ${user.id}`}
+					header={`${user.name} · ${user.id}`}
+					items={menuItems}
+					anchor={menuAnchor.at}
+					onClose={closeMenu}
+				/>
+			)}
+
+			<Dialog
+				id="account-panel"
+				open={activeView !== null}
+				onCancel={closeDialog}
+				labelledBy="account-panel-title"
+				className="account-panel"
+				size="sheet">
+				{activeView && (
+					<div className="account-panel-content">
+						<header className="account-panel-header">
+							<div>
+								<h2 id="account-panel-title">{VIEW_TITLE[activeView]}</h2>
+								<p className="account-hint">{user.name} · {user.id}{user.admin ? " · Administrator" : ""}</p>
+							</div>
+							<button className="btn" type="button" onClick={closeDialog} disabled={busy}>Close</button>
+						</header>
+
+						{activeView === "signout" && (
+							<div className="account-section">
+								<p className="account-note">
+									Signing out flushes your open shell history and files, powers off Linux cleanly, and uploads your latest disk image to the server so it restores on your next sign-in.
+								</p>
+								{!confirmDiscard ? (
+									<div className="account-actions">
+										<button className="btn" id="account-signout-cancel" type="button" disabled={busy} onClick={closeDialog}>Cancel</button>
+										<button ref={signOutBtnRef} className="btn btn-primary" id="account-signout-confirm" type="button" disabled={busy} onClick={logout}>
+											{saveFailedOnce ? "Retry save and sign out" : "Save and sign out"}
+										</button>
+										{saveFailedOnce && (
+											<>
+												<button className="btn" type="button" disabled={busy} onClick={() => KW.ui?.dataExport()}>
+													Export disk (.kwsparse.gz)
+												</button>
+												<button className="btn btn-danger" type="button" disabled={busy} onClick={() => setConfirmDiscard(true)}>
+													Sign out without saving…
+												</button>
+											</>
+										)}
+									</div>
+								) : (
+									<div className="account-warning-box">
+										<p className="account-error" role="alert">
+											Unsaved disk changes since the last server checkpoint will be permanently lost if you sign out without saving.
+										</p>
+										<div className="account-actions">
+											<button className="btn" type="button" disabled={busy} onClick={() => setConfirmDiscard(false)}>Back</button>
+											<button className="btn btn-danger" type="button" disabled={busy} onClick={forceLogoutWithoutSaving}>
+												Discard unsaved changes and sign out
+											</button>
+										</div>
+									</div>
+								)}
+							</div>
+						)}
+
+						{activeView === "password" && (
+							<div className="account-section">
+								<PasswordForm busy={busy} submit={submitPassword(user, action, false)} onCancel={closeDialog} />
+							</div>
+						)}
+
+						{activeView === "admin" && (
+							<div className="account-section">
+								<div className="account-actions">
+									<button className="btn" type="button" onClick={refreshUsers} disabled={busy}>Refresh list</button>
+								</div>
+								<AccountList users={users} />
+							</div>
+						)}
+
+						{activeView === "delete" && (
+							<form className="account-form" onSubmit={remove}>
+								<p className="account-warning-note">
+									Deleting account <strong>{user.id}</strong> permanently deletes your profile, active sessions, and saved Linux data disk image on the server. This cannot be undone.
+								</p>
+								<label>Current password<input name="password" type="password" autoComplete="current-password" required maxLength={128} /></label>
+								<div className="account-actions">
+									<button className="btn" type="button" disabled={busy} onClick={closeDialog}>Cancel</button>
+									<button className="btn btn-danger" type="submit" disabled={busy}>Permanently delete account</button>
+								</div>
+							</form>
+						)}
+
+						<ActionStatus action={action} />
+					</div>
+				)}
 			</Dialog>
 		</>
 	);

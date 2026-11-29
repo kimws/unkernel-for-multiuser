@@ -52,7 +52,7 @@ import { openItem } from "../winmenu.tsx";
 import { isVisible, useWm } from "../wm.ts";
 import { Resources, type ResKey } from "./Glance.tsx";
 import { openAbout } from "./About.tsx";
-import { DisplayIcon, FullscreenIcon, LayersIcon, LogIcon, PauseIcon, PlayIcon, RebootIcon, ShuffleIcon, Triangle } from "./icons.tsx";
+import { DisplayIcon, FullscreenIcon, LayersIcon, LogIcon, PauseIcon, PlayIcon, PowerIcon, RebootIcon, ShuffleIcon, Triangle } from "./icons.tsx";
 import { menuKeys } from "./KeyHint.tsx";
 import type { MenuEntry, MenuItem } from "./Menu.tsx";
 
@@ -210,6 +210,7 @@ export function ControlCenter(props: PopoverProps) {
 	const power: MenuEntry[] = [
 		...(suspended ? [{ id: "tb-resume", label: "Resume", icon: <PlayIcon />, run: ui.resume }]
 			: running && KW.suspend && !KW.accountManaged ? [{ id: "tb-suspend", label: "Suspend", icon: <PauseIcon />, keys: menuKeys("suspend"), run: () => ui.suspend() }] : []),
+		...(KW.accountManaged && KW.openAccount ? [{ id: "tb-signout", label: "Save and sign out…", icon: <PowerIcon />, run: () => KW.openAccount!("signout") }] : []),
 		{ id: "tb-reboot", label: changed ? "Reboot to apply" : "Reboot", icon: <RebootIcon />, keys: menuKeys("reboot"), run: () => void ui.confirmReboot() },
 		...(cfg.root === "initramfs" && cfg.distro ? [{ id: "tb-safe-leave", label: "Leave safe mode", icon: <LayersIcon size={13} />, run: () => void ui.safeModeToggle() }] : []),
 	];

@@ -2,14 +2,14 @@
 // Copyright (C) 2026 unkernel contributors
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { open, rm } from "node:fs/promises";
+import { open, rm, truncate } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { createGunzip } from "node:zlib";
 import { KWSPARSE_MAGIC } from "../../js/core/kwsparse.ts";
-import { AccountError, type AccountStore, type SessionAccount } from "./account-store.ts";
+import { AccountError, type AccountImage, type AccountStore, type SessionAccount } from "./account-store.ts";
 
 const MiB = 2 ** 20;
 const GiB = 2 ** 30;
@@ -17,7 +17,36 @@ const MAX_DISK_SIZE = 64 * GiB;
 const MAX_EXPANDED_SIZE = 8 * GiB;
 const BLOCK = 4096;
 const HEADER_SIZE = 24;
+const STAGED_TTL_MS = 15 * 60 * 1000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const uploading = new Set<string>();
+
+interface StagedUpload {
+	id: string;
+	revision: string;
+	nextRevision?: string;
+	source: string;
+	size: number;
+	updatedAt: number;
+}
+
+const stagedUploads = new Map<string, StagedUpload>();
+
+export async function clearStagedUpload(key: string): Promise<void> {
+	const staged = stagedUploads.get(key);
+	if (!staged) return;
+	stagedUploads.delete(key);
+	await rm(staged.source, { force: true }).catch(() => {});
+}
+
+async function sweepStagedUploads(now = Date.now()): Promise<void> {
+	for (const [key, staged] of stagedUploads) {
+		if (now - staged.updatedAt > STAGED_TTL_MS && !uploading.has(key)) {
+			stagedUploads.delete(key);
+			await rm(staged.source, { force: true }).catch(() => {});
+		}
+	}
+}
 
 function badImage(): AccountError {
 	return new AccountError(400, "Upload a valid gzip-compressed unkernel data disk.");
@@ -84,37 +113,117 @@ async function inspect(source: string): Promise<number> {
 	return diskSize;
 }
 
-export async function putImage(store: AccountStore, account: SessionAccount, request: Request) {
+async function streamToFile(request: Request, source: string, offset: number, limit: number): Promise<number> {
+	let written = 0;
+	const input = Readable.fromWeb(request.body as NodeReadableStream<Uint8Array>);
+	const output = offset === 0
+		? createWriteStream(source, { flags: "wx", mode: 0o600 })
+		: createWriteStream(source, { flags: "r+", start: offset, mode: 0o600 });
+	await pipeline(input, async function* (chunks: AsyncIterable<Buffer>) {
+		for await (const chunk of chunks) {
+			written += chunk.length;
+			if (offset + written > limit) throw new AccountError(413, "The data disk exceeds the server upload limit.");
+			yield chunk;
+		}
+	}, output, { signal: request.signal });
+	return offset + written;
+}
+
+async function commitSource(store: AccountStore, account: SessionAccount, revision: string, source: string, size: number, nextRevision?: string): Promise<AccountImage> {
+	const diskSize = await inspect(source);
+	const file = await open(source, "r+");
+	try { await file.sync(); }
+	finally { await file.close(); }
+	return store.saveImage(account, revision, source, size, diskSize, nextRevision);
+}
+
+export async function putImage(store: AccountStore, account: SessionAccount, request: Request): Promise<{ revision: string }> {
+	await sweepStagedUploads();
 	const key = account.user.key;
 	const revision = /^"([a-f0-9-]{36}|0)"$/.exec(request.headers.get("if-match") ?? "")?.[1];
 	if (!revision) throw new AccountError(428, "A data disk revision is required.");
-	if ((store.getImage(key)?.revision ?? "0") !== revision) {
+	const nextHeader = request.headers.get("x-unkernel-next-revision");
+	const nextRevision = nextHeader === null ? undefined : nextHeader.trim().toLowerCase();
+	if (nextRevision !== undefined && (!UUID_RE.test(nextRevision) || nextRevision === revision)) {
+		throw new AccountError(400, "Invalid next disk revision.");
+	}
+	const existing = store.getImage(key);
+	if (nextRevision && existing?.revision === nextRevision) {
+		void request.body?.cancel().catch(() => {});
+		await clearStagedUpload(key);
+		return existing;
+	}
+	if ((existing?.revision ?? "0") !== revision) {
+		await clearStagedUpload(key);
 		throw new AccountError(412, "A newer version of the data disk is on the server. Sign in again to load it.");
 	}
 	if (request.headers.get("content-type") !== "application/gzip" || !request.body) throw badImage();
 	const limit = uploadLimit();
 	if (Number(request.headers.get("content-length")) > limit) throw new AccountError(413, "The data disk exceeds the server upload limit.");
+	const uploadId = request.headers.get("x-unkernel-upload-id")?.trim().toLowerCase();
+	const offsetHeader = request.headers.get("x-unkernel-upload-offset");
+	const finalHeader = request.headers.get("x-unkernel-upload-final");
+	const chunked = uploadId !== undefined || offsetHeader !== null || finalHeader !== null;
+	let offset = 0;
+	let isFinal = true;
+	if (chunked) {
+		if (!uploadId || !UUID_RE.test(uploadId) || !offsetHeader || !/^\d+$/.test(offsetHeader) || (finalHeader !== "0" && finalHeader !== "1")) {
+			throw new AccountError(400, "Invalid chunked upload headers.");
+		}
+		offset = Number(offsetHeader);
+		if (!Number.isSafeInteger(offset) || offset < 0 || offset > limit) throw badImage();
+		isFinal = finalHeader === "1";
+	}
 	if (uploading.has(key)) throw new AccountError(409, "A save for this account is already in progress.");
 	if (uploading.size >= 4) throw new AccountError(429, "The server is busy. Try again shortly.");
-	const source = join(store.disks, `upload-${randomUUID()}.tmp`);
+
 	uploading.add(key);
 	try {
-		let size = 0;
-		const input = Readable.fromWeb(request.body as NodeReadableStream<Uint8Array>);
-		await pipeline(input, async function* (chunks: AsyncIterable<Buffer>) {
-			for await (const chunk of chunks) {
-				size += chunk.length;
-				if (size > limit) throw new AccountError(413, "The data disk exceeds the server upload limit.");
-				yield chunk;
+		if (!chunked) {
+			await clearStagedUpload(key);
+			const source = join(store.disks, `upload-${randomUUID()}.tmp`);
+			try {
+				const size = await streamToFile(request, source, 0, limit);
+				return await commitSource(store, account, revision, source, size, nextRevision);
+			} finally {
+				await rm(source, { force: true });
 			}
-		}, createWriteStream(source, { flags: "wx", mode: 0o600 }), { signal: request.signal });
-		const diskSize = await inspect(source);
-		const file = await open(source, "r+");
-		try { await file.sync(); }
-		finally { await file.close(); }
-		return store.saveImage(account, revision, source, size, diskSize);
+		}
+
+		if (offset === 0) {
+			await clearStagedUpload(key);
+			const source = join(store.disks, `upload-${randomUUID()}.tmp`);
+			let keep = false;
+			try {
+				const size = await streamToFile(request, source, 0, limit);
+				if (!isFinal) {
+					stagedUploads.set(key, { id: uploadId!, revision, nextRevision, source, size, updatedAt: Date.now() });
+					keep = true;
+					return { revision };
+				}
+				return await commitSource(store, account, revision, source, size, nextRevision);
+			} finally {
+				if (!keep) await rm(source, { force: true });
+			}
+		}
+
+		const staged = stagedUploads.get(key);
+		if (!staged || staged.id !== uploadId || staged.revision !== revision || staged.nextRevision !== nextRevision) {
+			throw new AccountError(409, "The chunked upload session expired. Retry saving.");
+		}
+		if (offset > staged.size) throw badImage();
+		if (offset < staged.size) await truncate(staged.source, offset);
+		const size = await streamToFile(request, staged.source, offset, limit);
+		staged.size = size;
+		staged.updatedAt = Date.now();
+		if (!isFinal) return { revision };
+		stagedUploads.delete(key);
+		try {
+			return await commitSource(store, account, revision, staged.source, size, nextRevision);
+		} finally {
+			await rm(staged.source, { force: true });
+		}
 	} finally {
-		try { await rm(source, { force: true }); }
-		finally { uploading.delete(key); }
+		uploading.delete(key);
 	}
 }

@@ -28,7 +28,7 @@ import { prefetchApkIndexes } from "./apk.ts";
 import { autoHide } from "./autohide.ts";
 import { AUTO_SUSPEND_HOLD_MS, AutoSuspend, AutoSuspendSkip, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, allowLeave, autoSuspendLabel, pageLeaving, quietStart, resumeAskedFor, resumeChoice, resumedNote, sessionRoom, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
 import { CPUS_ONCE_KEY, GL_DISTROS, INLINE_ONCE_KEY, REPO, UP_ONCE_KEY, dataSizeCap, vkAdapterBlocker } from "./config.ts";
-import { saveDisk } from "./accounts.ts";
+import { newDiskRevisionId, saveDisk } from "./accounts.ts";
 import { attachDataDisk, detachDataDisk, downloadKwsparse, exportDataDisk, importDataDisk, resetDataDisk, storageState, acquireDiskLock, type DataAttach } from "./data.ts";
 import { createDisplayUi } from "./display.ts";
 import { isPageChrome, ownsKeys } from "./focus.ts";
@@ -124,7 +124,28 @@ interface AccountDisk {
 	revision: string;
 }
 
-export function start(account?: AccountDisk): (save: boolean) => Promise<void> {
+export interface AccountRuntime {
+	saveAndPowerOff(onStep?: (status: string) => void): Promise<void>;
+	stopWithoutSaving(): Promise<void>;
+	prepareForDeletion(): Promise<() => void>;
+}
+
+const GUEST_POWEROFF_SH = `trap '' HUP TERM
+for p in /proc/[0-9]*/comm; do
+	pid=\${p#/proc/}
+	pid=\${pid%/comm}
+	[ "$pid" != "1" ] && [ "$pid" != "$$" ] || continue
+	IFS= read -r comm < "$p" 2>/dev/null || continue
+	case "$comm" in
+		bash|zsh) kill -HUP "$pid" 2>/dev/null || true ;;
+	esac
+done
+sleep 0.1
+sync
+if [ -x /usr/local/sbin/poweroff ]; then exec /usr/local/sbin/poweroff; fi
+exec poweroff`;
+
+export function start(account?: AccountDisk): AccountRuntime {
 	const ui = KW.ui!;
 	const cfg = KW.config;
 	KW.started = true;
@@ -157,29 +178,66 @@ export function start(account?: AccountDisk): (save: boolean) => Promise<void> {
 	const guestSettled = new Promise<void>((resolve) => { guestStarted = resolve; });
 	let savingAccount: Promise<void> | undefined;
 	let finalDiskSaved = false;
+	let savedWriteSeq = account?.blob ? 0 : -1;
+	let cachedFinalUpload: { blob: Blob; nextRevision: string; writeSeq?: number } | null = null;
+	let lastHiddenCheckpoint = 0;
 	let checkpointError = "";
 
-	async function diskParts() {
+	const saveFailed = (e: unknown) => {
+		const message = e instanceof Error ? e.message : String(e);
+		if (checkpointError !== message) ui.toast(`Could not save account disk: ${message}`, { ms: 8000 });
+		checkpointError = message;
+		dataStatus();
+	};
+
+	async function diskParts(): Promise<{ size: number; blocks: number; parts: BlobPart[]; writeSeq?: number }> {
 		if (vm instanceof WorkerKernel) return vm.exportDisk(0);
 		if (data?.disk) return data.disk.exportParts();
 		throw new Error("The account disk is not attached.");
 	}
 
-	async function uploadAccountDisk(final: boolean) {
+	async function uploadAccountDisk(final: boolean, onStep?: (status: string) => void) {
 		if (!account || !vm || finalDiskSaved) return;
 		while (savingAccount) {
+			if (final) onStep?.("Finishing background disk checkpoint…");
 			try { await savingAccount; } catch (e) { if (!final) throw e; }
 		}
 		if (finalDiskSaved || (!final && (accountStopping || ended()))) return;
 		const active = vm;
 		const task = savingAccount = (async () => {
-			if (!final) {
-				const result = await execAsRoot(active, "sync", [], { signal: AbortSignal.timeout(10000) });
-				if (result.exitCode !== 0) throw new Error("Linux could not flush the account disk.");
+			let blob: Blob;
+			let nextRevision: string;
+			let writeSeq: number | undefined;
+			if (final && cachedFinalUpload) {
+				({ blob, nextRevision, writeSeq } = cachedFinalUpload);
+			} else {
+				if (!final) {
+					const result = await execAsRoot(active, "sync", [], { signal: AbortSignal.timeout(10000) });
+					if (result.exitCode !== 0) throw new Error("Linux could not flush the account disk.");
+				}
+				const exported = await diskParts();
+				writeSeq = exported.writeSeq;
+				if (!final && writeSeq !== undefined && writeSeq === savedWriteSeq && account.revision !== '"0"') {
+					checkpointError = "";
+					dataStatus();
+					return;
+				}
+				if (final) onStep?.("Compressing data disk image…");
+				blob = await gzipBlob(exported.parts);
+				nextRevision = newDiskRevisionId();
+				if (final) cachedFinalUpload = { blob, nextRevision, writeSeq };
 			}
-			const { parts } = await diskParts();
-			account.revision = await saveDisk(account.key, await gzipBlob(parts), account.revision);
-			if (final) finalDiskSaved = true;
+			account.revision = await saveDisk(account.key, blob, account.revision, {
+				nextRevision,
+				onProgress: final
+					? (sent, total) => onStep?.(total > 0 ? `Uploading disk image (${fmtSize(sent)} of ${fmtSize(total)})…` : "Uploading disk image…")
+					: undefined,
+			});
+			if (writeSeq !== undefined) savedWriteSeq = writeSeq;
+			if (final) {
+				finalDiskSaved = true;
+				cachedFinalUpload = null;
+			}
 			checkpointError = "";
 			dataStatus();
 		})();
@@ -187,30 +245,60 @@ export function start(account?: AccountDisk): (save: boolean) => Promise<void> {
 		finally { if (savingAccount === task) savingAccount = undefined; }
 	}
 
-	async function powerOffAccount(save: boolean) {
+	async function powerOffAccount(save: boolean, onStep?: (status: string) => void) {
+		accountStopping = true;
+		try {
+			await startSettled;
+			while (savingAccount) {
+				if (save) onStep?.("Finishing background disk checkpoint…");
+				try { await savingAccount; } catch {}
+			}
+			const active = vm;
+			if (!active) {
+				allowLeave();
+				return;
+			}
+			if (!save) {
+				allowLeave();
+				if (!ended()) await active.stop({ code: 0, reason: "account closed" });
+				return;
+			}
+			if (!running && !ended()) {
+				allowLeave();
+				await active.stop({ code: 0, reason: "signed out before boot finished" });
+				return;
+			}
+			if (!ended()) {
+				onStep?.("Flushing files and powering off Linux…");
+				const timeout = AbortSignal.timeout(30000);
+				const command = guestSettled.then(async () => {
+					if (ended()) return active.exited;
+					// The guest can tear down its command socket before the worker sends the halt.
+					const result = await execAsRoot(active, GUEST_POWEROFF_SH, [], { signal: timeout }).catch(() => null);
+					if (result && result.exitCode !== 0 && !ended()) throw new Error("Linux rejected the power-off command.");
+					return active.exited;
+				});
+				const exit = await Promise.race([active.exited, command, new Promise<never>((_, reject) => {
+					timeout.addEventListener("abort", () => reject(new Error("Linux did not confirm power off in 30 seconds.")), { once: true });
+				})]);
+				if (exit.kind !== "halt" || exit.code !== 0) throw new Error(`Linux stopped without confirming power off (${exit.reason}). Retry to save the flushed disk.`);
+			}
+			await uploadAccountDisk(true, onStep);
+			allowLeave();
+		} finally {
+			if (!ended() && save) accountStopping = false;
+		}
+	}
+
+	async function prepareForDeletion(): Promise<() => void> {
 		accountStopping = true;
 		await startSettled;
-		const active = vm;
-		if (!active) {
-			allowLeave();
-			return;
+		while (savingAccount) {
+			try { await savingAccount; } catch {}
 		}
-		if (!ended()) {
-			const timeout = AbortSignal.timeout(30000);
-			const command = guestSettled.then(async () => {
-				if (ended()) return active.exited;
-				// The guest can tear down its command socket before the worker sends the halt.
-				const result = await execAsRoot(active, "exec poweroff", [], { signal: timeout }).catch(() => null);
-				if (result && result.exitCode !== 0 && !ended()) throw new Error("Linux rejected the power-off command.");
-				return active.exited;
-			});
-			const exit = await Promise.race([active.exited, command, new Promise<never>((_, reject) => {
-				timeout.addEventListener("abort", () => reject(new Error("Linux did not confirm power off in 30 seconds.")), { once: true });
-			})]);
-			if (exit.kind !== "halt" || exit.code !== 0) throw new Error(`Linux stopped without confirming power off (${exit.reason}). Retry to save the flushed disk.`);
-		}
-		if (save) await uploadAccountDisk(true);
-		allowLeave();
+		return () => {
+			if (!ended()) accountStopping = false;
+		};
 	}
 
 	// A key typed for the guest (into a terminal, or the display), seen ahead of display.ts's routing,
@@ -391,8 +479,14 @@ export function start(account?: AccountDisk): (save: boolean) => Promise<void> {
 	};
 	document.addEventListener("visibilitychange", () => {
 		// A suspend that starts now seals the disks itself (autosuspend.ts); else sync them.
-		if (document.visibilityState === "hidden") { if (!auto.hidden()) void KW.sync!().then(dataStatus); }
-		else auto.shown();
+		if (document.visibilityState === "hidden") {
+			if (account) {
+				if (running && interacted && !ended() && !accountStopping && Date.now() - lastHiddenCheckpoint > 15000) {
+					lastHiddenCheckpoint = Date.now();
+					void uploadAccountDisk(false).catch(saveFailed);
+				}
+			} else if (!auto.hidden()) void KW.sync!().then(dataStatus);
+		} else auto.shown();
 	});
 	addEventListener("pagehide", () => { void KW.sync!(); });
 	/** Download the data disk as a .kwsparse.gz file (synced first). */
@@ -1206,7 +1300,8 @@ export function start(account?: AccountDisk): (save: boolean) => Promise<void> {
 		leaveFocus = null;
 	};
 	addEventListener("beforeunload", (e) => {
-		if (!wantLeavePrompt(facts(), { enabled: cfg.askLeave, leaving: pageLeaving() })) return;
+		const unsavedAccount = !!account && !pageLeaving() && !finalDiskSaved && (!!savingAccount || (accountStopping && !!vm && running));
+		if (!unsavedAccount && !wantLeavePrompt(facts(), { enabled: cfg.askLeave, leaving: pageLeaving() })) return;
 		e.preventDefault();
 		e.returnValue = ""; // engines before the preventDefault() form
 		leaveStop();
@@ -1960,12 +2055,6 @@ export function start(account?: AccountDisk): (save: boolean) => Promise<void> {
 			// Every resume says so, the same way (a machine that went on in place, never stopped, says nothing).
 			sayResumed(resumed.saved);
 		}
-		const saveFailed = (e: unknown) => {
-			const message = e instanceof Error ? e.message : String(e);
-			if (checkpointError !== message) ui.toast(`Could not save account disk: ${message}`, { ms: 8000 });
-			checkpointError = message;
-			dataStatus();
-		};
 		const checkpoint = account && setInterval(() => {
 			if (running && !ended() && !accountStopping) void uploadAccountDisk(false).catch(saveFailed);
 		}, 60000);
@@ -2042,5 +2131,9 @@ export function start(account?: AccountDisk): (save: boolean) => Promise<void> {
 			"Pick another distro under Options and Reboot, or boot with ?distro=none for the base shell." : undefined;
 		ui.fail(e.kind ?? "boot", e.message, (e.cause as Error | undefined)?.stack ?? e.stack, { title: titles[e.kind ?? ""] ?? "Boot failed", ...(hint ? { hint } : {}) });
 	}).finally(startFinished);
-	return powerOffAccount;
+	return {
+		saveAndPowerOff: (onStep) => powerOffAccount(true, onStep),
+		stopWithoutSaving: () => powerOffAccount(false),
+		prepareForDeletion,
+	};
 }

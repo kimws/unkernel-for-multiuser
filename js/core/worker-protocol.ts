@@ -175,6 +175,7 @@ export interface WorkerDiskExport {
 	size: number;
 	blocks: number;
 	parts: BlobPart[];
+	writeSeq?: number;
 }
 
 export type FromWorker =

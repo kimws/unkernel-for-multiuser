@@ -280,15 +280,18 @@ export class AccountStore {
 		});
 	}
 
-	saveImage(account: SessionAccount, previousRevision: string, source: string, size: number, diskSize: number): AccountImage {
+	saveImage(account: SessionAccount, previousRevision: string, source: string, size: number, diskSize: number, nextRevision?: string): AccountImage {
 		const key = account.user.key;
 		const result = this.transaction(() => {
 			this.checkSession(account);
 			const previous = this.getImage(key);
+			if (nextRevision && previous?.revision === nextRevision) {
+				return { previous: null, image: previous };
+			}
 			if ((previous?.revision ?? "0") !== previousRevision) {
 				throw new AccountError(412, "A newer version of the data disk is on the server. Sign in again to load it.");
 			}
-			const revision = randomUUID();
+			const revision = nextRevision || randomUUID();
 			const row = { revision, size, disk_size: diskSize, updated_at: new Date().toISOString() };
 			const image = imageInfo(key, row);
 			renameSync(source, join(this.disks, image.name));
