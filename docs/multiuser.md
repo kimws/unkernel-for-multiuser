@@ -14,7 +14,7 @@ cd unkernel-for-multiuser
 ./start-server.sh
 ```
 
-The GitHub repository is private. The account cloning it needs repository access. The installer prompts for the initial `admin` password when creating the administrator. Enter the bootstrap password provided by the operator. The server requires changing it at first sign-in before opening the desktop or the administrator panel.
+The installer prompts for the initial `admin` password when creating the administrator. Enter the bootstrap password provided by the operator. The server requires changing it at first sign-in before opening the desktop or the administrator panel.
 
 See the [installation guide](multiuser-install.md) for Linux dependencies, macOS LaunchAgent, Linux systemd, reverse proxies, and updates.
 
@@ -23,8 +23,8 @@ See the [installation guide](multiuser-install.md) for Linux dependencies, macOS
 1. Open http://127.0.0.1:8080/ and choose **Create an account**. Enter a user name, login ID, email, and password. The login ID is case-insensitive. Email is kept with the account profile.
 2. After sign-in, the browser boots the guest with the account's saved data disk. A new account starts from the kernel's bundled disk template. The same account can restore from another browser or computer.
 3. Open the account menu to change your password. Enter the current password and confirm the new password. The password must be at least 10 characters.
-4. Use **Sign out** when finished. The browser asks Linux to power off, waits for shutdown and the final server upload, then signs out. If the upload fails, retry from the account menu. The stopped guest's disk remains available to export from **Settings → Storage** in that tab.
-5. To remove your account, choose **Delete account** and confirm your password. Linux powers off and the server removes your account, disk and sessions. Separately exported files and any operator backups are managed where those copies were created. The built-in administrator is retained.
+4. Use **Save and sign out** when finished. The browser flushes open shells and files, asks Linux to power off, waits for shutdown and the final server upload, then signs out. If the upload fails, retry or export the disk from the sign-out dialog.
+5. To remove your account, choose **Delete account** and confirm your password. Once verified, the server removes your account, disk and sessions and stops the desktop. Separately exported files and any operator backups are managed where those copies were created. The built-in administrator is retained.
 
 The administrator panel shows each user's name, login ID, email, role, and saved disk name, compressed size, capacity, revision and update time. The panel shows disk metadata. Disk downloads use the signed-in account's own disk endpoint.
 
