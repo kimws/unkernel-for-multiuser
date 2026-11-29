@@ -79,6 +79,8 @@ export interface KWGlobal {
 	errors: KWError[];
 	ui: Ui | null;
 	started: boolean;
+	/** True once src/main.tsx has started running (disarms index.html's module-load watchdog). */
+	loaded?: boolean;
 	/** The account service owns this page's disk. */
 	accountManaged?: boolean;
 	/** Open a specific view in the multiuser Account panel (e.g. from Control Center). */

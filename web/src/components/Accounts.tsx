@@ -324,6 +324,14 @@ export function AccountPanel({
 		});
 	}
 
+	function exportDiskImage() {
+		void action.run("Exporting disk image…", async () => {
+			if (!KW.exportData) throw new Error("The data disk is not ready yet.");
+			const exported = await KW.exportData();
+			action.setMessage(`Downloaded ${exported.name} (${fmtSize(exported.bytes)}).`);
+		});
+	}
+
 	function remove(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		const password = value(new FormData(event.currentTarget), "password");
@@ -342,7 +350,7 @@ export function AccountPanel({
 	}
 
 	const menuItems: MenuEntry[] = [
-		{ id: "account-menu-signout", label: "Save and sign out…", icon: <PowerIcon />, run: () => openView("signout") },
+		{ id: "account-menu-signout", label: "Sign out…", icon: <PowerIcon />, run: () => openView("signout") },
 		{ id: "account-menu-password", label: "Change password…", icon: <LockIcon />, run: () => openView("password") },
 		...(user.admin ? [{ id: "account-menu-admin", label: "Users and data disks…", icon: <DiskIcon size={13} />, run: () => openView("admin") }] : []),
 		...(!user.admin ? [null, { id: "account-menu-delete", label: "Delete account…", icon: <TrashIcon />, run: () => openView("delete") }] : []),
@@ -408,25 +416,27 @@ export function AccountPanel({
 						{activeView === "signout" && (
 							<div className="account-section">
 								<p className="account-note">
-									Signing out flushes your open shell history and files, powers off Linux cleanly, and uploads your latest disk image to the server so it restores on your next sign-in.
+									<strong>Save image and sign out</strong> flushes open shells and files, powers off Linux cleanly, and uploads your latest disk image to the server.{" "}
+									<strong>Sign out without saving</strong> stops Linux immediately without uploading unsaved changes.
 								</p>
 								{!confirmDiscard ? (
-									<div className="account-actions">
-										<button className="btn" id="account-signout-cancel" type="button" disabled={busy} onClick={closeDialog}>Cancel</button>
-										<button ref={signOutBtnRef} className="btn btn-primary" id="account-signout-confirm" type="button" disabled={busy} onClick={logout}>
-											{saveFailedOnce ? "Retry save and sign out" : "Save and sign out"}
-										</button>
-										{saveFailedOnce && (
-											<>
-												<button className="btn" type="button" disabled={busy} onClick={() => KW.ui?.dataExport()}>
-													Export disk (.kwsparse.gz)
-												</button>
-												<button className="btn btn-danger" type="button" disabled={busy} onClick={() => setConfirmDiscard(true)}>
-													Sign out without saving…
-												</button>
-											</>
-										)}
-									</div>
+									<>
+										<div className="account-signout-backup">
+											<span className="account-hint">Optional local backup before signing out:</span>
+											<button className="btn" id="account-signout-export" type="button" disabled={busy} onClick={exportDiskImage}>
+												Download disk image (.kwsparse.gz)
+											</button>
+										</div>
+										<div className="account-actions">
+											<button className="btn" id="account-signout-cancel" type="button" disabled={busy} onClick={closeDialog}>Cancel</button>
+											<button className="btn btn-danger" id="account-signout-without-saving" type="button" disabled={busy} onClick={() => setConfirmDiscard(true)}>
+												Sign out without saving…
+											</button>
+											<button ref={signOutBtnRef} className="btn btn-primary" id="account-signout-confirm" type="button" disabled={busy} onClick={logout}>
+												{saveFailedOnce ? "Retry save image and sign out" : "Save image and sign out"}
+											</button>
+										</div>
+									</>
 								) : (
 									<div className="account-warning-box">
 										<p className="account-error" role="alert">
@@ -434,7 +444,7 @@ export function AccountPanel({
 										</p>
 										<div className="account-actions">
 											<button className="btn" type="button" disabled={busy} onClick={() => setConfirmDiscard(false)}>Back</button>
-											<button className="btn btn-danger" type="button" disabled={busy} onClick={forceLogoutWithoutSaving}>
+											<button className="btn btn-danger" id="account-signout-discard-confirm" type="button" disabled={busy} onClick={forceLogoutWithoutSaving}>
 												Discard unsaved changes and sign out
 											</button>
 										</div>

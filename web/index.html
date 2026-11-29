@@ -109,7 +109,7 @@
 // themes, the saved wallpaper's hint (desktop.ts HINT_KEY) and compact mode for a mobile
 // user agent without a touch screen (config.ts mobile).
 (() => {
-	const KW = window.KW = { t0: Date.now(), errors: [], ui: null, started: false };
+	const KW = window.KW = { t0: Date.now(), errors: [], ui: null, started: false, loaded: false };
 	const root = document.documentElement;
 	try {
 		const p = localStorage.getItem("kw.theme");
@@ -178,7 +178,7 @@
 		KW.report("rejection", "Unhandled promise rejection: " + (r?.message ?? String(r)), r?.stack ?? "", !KW.started);
 	});
 	setTimeout(() => {
-		if (!KW.ui) KW.report("watchdog", "The page script did not run",
+		if (!KW.ui && !KW.loaded) KW.report("watchdog", "The page script did not run",
 			"The page module failed to load or parse, or the browser is too old for it (Chrome/Edge 137+, Firefox 153+ or Safari 27+ is needed anyway). Check the network and the server log.", true);
 	}, 8000);
 })();

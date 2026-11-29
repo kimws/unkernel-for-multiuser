@@ -115,6 +115,16 @@
 	color: var(--color-fg);
 }
 .account-error { color: var(--color-fg); border-inline-start: 3px solid var(--color-danger, #e5484d); padding-inline-start: 8px; }
+.account-signout-backup {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 8px 12px;
+	padding: 10px 12px;
+	border: 1px solid var(--color-line);
+	border-radius: 10px;
+}
 .account-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .account-actions .btn[aria-pressed="true"] { border-color: var(--color-accent); }
 .account-panel-content > .btn { justify-self: start; }

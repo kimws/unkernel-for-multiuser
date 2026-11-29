@@ -21,6 +21,8 @@ import { previewEscape } from "./preview.ts";
 import { checkSupport } from "./sdk.ts";
 import { browser, createUi } from "./ui.ts";
 
+KW.loaded = true;
+
 // A guest page in the preview followed a root-relative link out of
 // /vm/<id>/<port>/ and the server sent this page: back under the prefix,
 // without booting a second kernel here (preview.ts).
@@ -47,6 +49,8 @@ let accountDisk: Awaited<ReturnType<typeof getDisk>> | null = null;
 if (accountUser) {
 	try {
 		if (!(await acquireDiskLock(`account-${accountUser.key}`)).held) throw new Error("This account already has a Linux desktop open in this browser. Close that tab and retry.");
+		const bootMsg = document.getElementById("tb-boot-msg");
+		if (bootMsg) bootMsg.textContent = "Loading account disk…";
 		accountDisk = await getDisk(accountUser.key);
 	} catch (e) {
 		root.render(<AccountGate initialUser={accountUser} error={e instanceof Error ? e.message : String(e)} />);
