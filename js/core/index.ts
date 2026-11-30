@@ -8,7 +8,10 @@ export { HOLD_CLOCK_LAG_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, dec
 export type { DeviceKind, DeviceSnapshots, KernelSnapshot, SnapshotHoldDecision, SnapshotOptions } from "./snapshot.ts";
 export { BaseDisk, CowDisk, F_DISCARD, F_FLUSH, F_RO, F_WRITE_ZEROES, FlushTracker, HttpBase, readDistroHeader, SparseBase, ZERO_BLOCK, ZeroBase } from "./block.ts";
 export type { BlockDevice, BlockStats, CowDiskOptions, CowDiskStats, DiskBase, DiskSnapshotState, DistroHeader, HttpBaseOptions, HttpBaseStats, MaybePromise, OverlayStore, StoreIndex } from "./block.ts";
-export { KWSPARSE_MAGIC, decodeKwsparse, encodeKwsparse, gunzipIfNeeded, gzipBlob, isZeroBlock, kwsparseHeader, readKwsparse } from "./kwsparse.ts";
+export {
+	KWSPARSE_DELTA_MAGIC, KWSPARSE_MAGIC, decodeKwsparse, decodeKwsparseDelta, encodeKwsparse, encodeKwsparseDelta,
+	gunzipIfNeeded, gzipBlob, isZeroBlock, kwsparseDeltaHeader, kwsparseHeader, readKwsparse,
+} from "./kwsparse.ts";
 export type { KwsparseImage } from "./kwsparse.ts";
 export { NetStack, ip4, ip4str } from "./net.ts";
 export type { NetBackend, NetConnection, NetConnectionEvents, NetStackOptions, NetStats } from "./net.ts";

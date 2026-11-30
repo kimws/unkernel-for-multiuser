@@ -403,7 +403,8 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				try {
 					const device = byIndex.get(index);
 					if (!(device instanceof CowDisk)) throw new Error(`disk ${index} is not attached`);
-					diskExports.push({ index, image: await device.exportParts() });
+					const image = disk.exportOnExit === "delta" ? device.exportDeltaParts() : await device.exportParts();
+					diskExports.push({ index, image });
 				} catch (e) {
 					diskExports.push({ index, error: e instanceof Error ? e.message : String(e) });
 				}
@@ -417,10 +418,11 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		});
 	};
 
-	const diskOp = async (index: number, op: "detach" | "export"): Promise<unknown> => {
+	const diskOp = async (index: number, op: "detach" | "export" | "export-delta"): Promise<unknown> => {
 		const d = byIndex.get(index);
 		if (!(d instanceof CowDisk)) throw new Error(`disk ${index} is ${d ? "not a CowDisk" : "not attached"}`);
 		if (op === "export") return d.exportParts();
+		if (op === "export-delta") return d.exportDeltaParts();
 		d.detach();
 		await d.saving?.catch(() => {});
 		await d.store?.close?.();

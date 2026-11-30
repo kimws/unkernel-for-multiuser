@@ -28,7 +28,7 @@ import { prefetchApkIndexes } from "./apk.ts";
 import { autoHide } from "./autohide.ts";
 import { AUTO_SUSPEND_HOLD_MS, AutoSuspend, AutoSuspendSkip, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, allowLeave, autoSuspendLabel, pageLeaving, quietStart, resumeAskedFor, resumeChoice, resumedNote, sessionRoom, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
 import { CPUS_ONCE_KEY, GL_DISTROS, INLINE_ONCE_KEY, REPO, UP_ONCE_KEY, dataSizeCap, vkAdapterBlocker } from "./config.ts";
-import { newDiskRevisionId, saveDisk } from "./accounts.ts";
+import { newDiskRevisionId, saveDisk, type AccountProgress } from "./accounts.ts";
 import { attachDataDisk, detachDataDisk, downloadKwsparse, exportDataDisk, importDataDisk, resetDataDisk, storageState, acquireDiskLock, type DataAttach } from "./data.ts";
 import { createDisplayUi } from "./display.ts";
 import { isPageChrome, ownsKeys } from "./focus.ts";
@@ -125,7 +125,7 @@ interface AccountDisk {
 }
 
 export interface AccountRuntime {
-	saveAndPowerOff(onStep?: (status: string) => void): Promise<void>;
+	saveAndPowerOff(onStep?: (status: AccountProgress) => void): Promise<void>;
 	stopWithoutSaving(): Promise<void>;
 	prepareForDeletion(): Promise<() => void>;
 }
@@ -178,8 +178,9 @@ export function start(account?: AccountDisk): AccountRuntime {
 	const guestSettled = new Promise<void>((resolve) => { guestStarted = resolve; });
 	let savingAccount: Promise<void> | undefined;
 	let finalDiskSaved = false;
-	let savedWriteSeq = account?.blob ? 0 : -1;
-	let cachedFinalUpload: { blob: Blob; nextRevision: string; writeSeq?: number } | null = null;
+	const bootedWithServerDisk = !!account?.blob;
+	let savedWriteSeq = bootedWithServerDisk ? 0 : -1;
+	let cachedFinalUpload: { blob: Blob; nextRevision: string; writeSeq?: number; delta: boolean } | null = null;
 	let lastHiddenCheckpoint = 0;
 	let checkpointError = "";
 
@@ -196,10 +197,16 @@ export function start(account?: AccountDisk): AccountRuntime {
 		throw new Error("The account disk is not attached.");
 	}
 
-	async function uploadAccountDisk(final: boolean, onStep?: (status: string) => void) {
+	async function diskDeltaParts(): Promise<{ size: number; blocks: number; cleared?: number; parts: BlobPart[]; writeSeq?: number }> {
+		if (vm instanceof WorkerKernel) return vm.exportDiskDelta(0);
+		if (data?.disk) return data.disk.exportDeltaParts();
+		throw new Error("The account disk is not attached.");
+	}
+
+	async function uploadAccountDisk(final: boolean, onStep?: (status: AccountProgress) => void) {
 		if (!account || !vm || finalDiskSaved) return;
 		while (savingAccount) {
-			if (final) onStep?.("Finishing background disk checkpoint…");
+			if (final) onStep?.({ label: "Finishing background disk checkpoint…", progress: null });
 			try { await savingAccount; } catch (e) { if (!final) throw e; }
 		}
 		if (finalDiskSaved || (!final && (accountStopping || ended()))) return;
@@ -208,29 +215,52 @@ export function start(account?: AccountDisk): AccountRuntime {
 			let blob: Blob;
 			let nextRevision: string;
 			let writeSeq: number | undefined;
+			let delta: boolean;
 			if (final && cachedFinalUpload) {
-				({ blob, nextRevision, writeSeq } = cachedFinalUpload);
+				({ blob, nextRevision, writeSeq, delta } = cachedFinalUpload);
 			} else {
 				if (!final) {
 					const result = await execAsRoot(active, "sync", [], { signal: AbortSignal.timeout(10000) });
 					if (result.exitCode !== 0) throw new Error("Linux could not flush the account disk.");
 				}
-				const exported = await diskParts();
+				delta = account.revision !== '"0"' && (bootedWithServerDisk || !ended());
+				if (final) onStep?.({ label: delta ? "Collecting changed disk blocks…" : "Preparing data disk image…", progress: null });
+				const exported = delta ? await diskDeltaParts() : await diskParts();
 				writeSeq = exported.writeSeq;
 				if (!final && writeSeq !== undefined && writeSeq === savedWriteSeq && account.revision !== '"0"') {
 					checkpointError = "";
 					dataStatus();
 					return;
 				}
-				if (final) onStep?.("Compressing data disk image…");
+				const rawBytes = exported.blocks * 4096;
+				if (final) {
+					onStep?.({
+						label: delta
+							? (rawBytes > 0 ? `Compressing disk changes (${fmtSize(rawBytes)})…` : "Preparing disk changes…")
+							: (rawBytes > 0 ? `Compressing data disk image (${fmtSize(rawBytes)})…` : "Compressing data disk image…"),
+						progress: null,
+					});
+				}
 				blob = await gzipBlob(exported.parts);
 				nextRevision = newDiskRevisionId();
-				if (final) cachedFinalUpload = { blob, nextRevision, writeSeq };
+				if (final) cachedFinalUpload = { blob, nextRevision, writeSeq, delta };
 			}
 			account.revision = await saveDisk(account.key, blob, account.revision, {
+				method: delta ? "PATCH" : "PUT",
 				nextRevision,
 				onProgress: final
-					? (sent, total) => onStep?.(total > 0 ? `Uploading disk image (${fmtSize(sent)} of ${fmtSize(total)})…` : "Uploading disk image…")
+					? (sent, total) => onStep?.({
+						label: total > 0
+							? `${delta ? "Uploading disk changes" : "Uploading disk image"} (${fmtSize(sent)} of ${fmtSize(total)})…`
+							: (delta ? "Uploading disk changes…" : "Uploading disk image…"),
+						progress: total > 0 ? sent / total : null,
+					})
+					: undefined,
+				onVerifying: final
+					? () => onStep?.({
+						label: delta ? "Merging and saving disk image on server…" : "Verifying and saving disk image on server…",
+						progress: null,
+					})
 					: undefined,
 			});
 			if (writeSeq !== undefined) savedWriteSeq = writeSeq;
@@ -245,12 +275,12 @@ export function start(account?: AccountDisk): AccountRuntime {
 		finally { if (savingAccount === task) savingAccount = undefined; }
 	}
 
-	async function powerOffAccount(save: boolean, onStep?: (status: string) => void) {
+	async function powerOffAccount(save: boolean, onStep?: (status: AccountProgress) => void) {
 		accountStopping = true;
 		try {
 			await startSettled;
 			while (savingAccount) {
-				if (save) onStep?.("Finishing background disk checkpoint…");
+				if (save) onStep?.({ label: "Finishing background disk checkpoint…", progress: null });
 				try { await savingAccount; } catch {}
 			}
 			const active = vm;
@@ -269,7 +299,7 @@ export function start(account?: AccountDisk): AccountRuntime {
 				return;
 			}
 			if (!ended()) {
-				onStep?.("Flushing files and powering off Linux…");
+				onStep?.({ label: "Flushing files and powering off Linux…", progress: null });
 				const timeout = AbortSignal.timeout(30000);
 				const command = guestSettled.then(async () => {
 					if (ended()) return active.exited;
@@ -434,7 +464,7 @@ export function start(account?: AccountDisk): AccountRuntime {
 		if (account) {
 			data = { disk: null, lock: null };
 			const template = account.blob ? new Uint8Array(await account.blob.arrayBuffer()) : "bundled";
-			return [{ kind: "data", template, mode: "memory", size, exportOnExit: true }];
+			return [{ kind: "data", template, mode: "memory", size, exportOnExit: bootedWithServerDisk ? "delta" : true }];
 		}
 		if (!cfg.data) data = { disk: null, lock: null, reason: "off (?data=0)" };
 		else if (typeof indexedDB === "undefined") data = { disk: null, lock: null, reason: "no IndexedDB in this browser" };

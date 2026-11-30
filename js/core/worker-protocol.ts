@@ -128,7 +128,7 @@ export type ToWorker =
 	 * store (before the owner replaces the store); "export" returns its
 	 * content as kwsparse parts (CowDisk.exportParts(): Blobs).
 	 */
-	| { t: "disk"; id: number; index: number; op: "detach" | "export" }
+	| { t: "disk"; id: number; index: number; op: "detach" | "export" | "export-delta" }
 	/** Evdev calls, in order (EVDEV_OP triples). */
 	| { t: "evdev"; ops: number[] }
 	/** The display size wanted now (kwfb asks at the next first open); `hotplug`: virtio-gpu offers it (updateDisplaySize()). */
@@ -174,6 +174,8 @@ export type ToWorker =
 export interface WorkerDiskExport {
 	size: number;
 	blocks: number;
+	cleared?: number;
+	delta?: boolean;
 	parts: BlobPart[];
 	writeSeq?: number;
 }

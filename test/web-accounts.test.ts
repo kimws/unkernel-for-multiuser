@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
-import { encodeKwsparse } from "../js/core/kwsparse.ts";
+import { decodeKwsparse, encodeKwsparse, encodeKwsparseDelta, readKwsparse } from "../js/core/kwsparse.ts";
 import { accountApi } from "../web/server/account-api.ts";
 import { AccountStore, type AccountImage, type AccountUser } from "../web/server/account-store.ts";
 
@@ -130,6 +130,98 @@ test("accounts isolate, restore and delete their data disk; admins can inspect d
 	assert.equal(part2.status, 204);
 	assert.equal(part2.headers.get("etag"), `"${chunkNextRev}"`);
 	assert.equal((await call("disk", "GET", other)).status, 204);
+	// PATCH requires an existing base image.
+	const emptyDelta = new Blob([new Uint8Array(gzipSync(encodeKwsparseDelta({ size: 4 * 2 ** 30 })))]);
+	assert.equal((await call("disk", "PATCH", other, emptyDelta, { "if-match": '"0"' })).status, 412);
+
+	// PATCH merges added, overwritten, and cleared blocks into the stored kwsparse image.
+	const baseMulti = new Blob([new Uint8Array(gzipSync(encodeKwsparse({
+		size: 4 * 2 ** 30,
+		blocks: [
+			[1, new Uint8Array(4096).fill(11)],
+			[5, new Uint8Array(4096).fill(55)],
+			[9, new Uint8Array(4096).fill(99)],
+		],
+	})))]);
+	const putMulti = await call("disk", "PUT", alice, baseMulti, { "if-match": part2.headers.get("etag")! });
+	assert.equal(putMulti.status, 204);
+	const deltaRev1 = "55555555-2222-4333-8444-555555555555";
+	const deltaBlob = new Blob([new Uint8Array(gzipSync(encodeKwsparseDelta({
+		size: 4 * 2 ** 30,
+		set: [
+			[0, new Uint8Array(4096).fill(7)],
+			[5, new Uint8Array(4096).fill(66)],
+			[12, new Uint8Array(4096).fill(12)],
+		],
+		clear: [9],
+	})))]);
+	const patched = await call("disk", "PATCH", alice, deltaBlob, {
+		"if-match": putMulti.headers.get("etag")!,
+		"x-unkernel-next-revision": deltaRev1,
+	});
+	assert.equal(patched.status, 204);
+	assert.equal(patched.headers.get("etag"), `"${deltaRev1}"`);
+	// Idempotent retry of PATCH with the same next-revision succeeds.
+	const patchedRetry = await call("disk", "PATCH", alice, deltaBlob, {
+		"if-match": putMulti.headers.get("etag")!,
+		"x-unkernel-next-revision": deltaRev1,
+	});
+	assert.equal(patchedRetry.status, 204);
+	assert.equal(patchedRetry.headers.get("etag"), `"${deltaRev1}"`);
+
+	const afterPatch = await call("disk", "GET", alice);
+	assert.equal(afterPatch.status, 200);
+	const merged = await readKwsparse(await afterPatch.bytes());
+	assert.equal(merged.size, 4 * 2 ** 30);
+	assert.deepEqual(merged.indices, [0, 1, 5, 12]);
+	assert.deepEqual(merged.block(0), new Uint8Array(4096).fill(7));
+	assert.deepEqual(merged.block(1), new Uint8Array(4096).fill(11));
+	assert.deepEqual(merged.block(2), new Uint8Array(4096).fill(66));
+	assert.deepEqual(merged.block(3), new Uint8Array(4096).fill(12));
+
+	// Empty delta fast-path advances revision without corrupting stored blocks.
+	const deltaRev2 = "66666666-2222-4333-8444-555555555555";
+	const emptyPatch = await call("disk", "PATCH", alice, emptyDelta, {
+		"if-match": `"${deltaRev1}"`,
+		"x-unkernel-next-revision": deltaRev2,
+	});
+	assert.equal(emptyPatch.status, 204);
+	assert.equal(emptyPatch.headers.get("etag"), `"${deltaRev2}"`);
+
+	// Chunked PATCH upload with disk growth.
+	const grownDelta = new Blob([new Uint8Array(gzipSync(encodeKwsparseDelta({
+		size: 8 * 2 ** 30,
+		set: [[20, new Uint8Array(4096).fill(20)]],
+		clear: [1],
+	})))]);
+	const grownBytes = await grownDelta.bytes();
+	const gMid = Math.floor(grownBytes.length / 2);
+	const patchUploadId = "77777777-2222-4333-8444-555555555555";
+	const deltaRev3 = "88888888-2222-4333-8444-555555555555";
+	assert.equal((await call("disk", "PATCH", alice, new Blob([grownBytes.subarray(0, gMid)]), {
+		"if-match": `"${deltaRev2}"`,
+		"x-unkernel-next-revision": deltaRev3,
+		"x-unkernel-upload-id": patchUploadId,
+		"x-unkernel-upload-offset": "0",
+		"x-unkernel-upload-final": "0",
+	})).status, 204);
+	const grownDone = await call("disk", "PATCH", alice, new Blob([grownBytes.subarray(gMid)]), {
+		"if-match": `"${deltaRev2}"`,
+		"x-unkernel-next-revision": deltaRev3,
+		"x-unkernel-upload-id": patchUploadId,
+		"x-unkernel-upload-offset": String(gMid),
+		"x-unkernel-upload-final": "1",
+	});
+	assert.equal(grownDone.status, 204);
+	assert.equal(grownDone.headers.get("etag"), `"${deltaRev3}"`);
+	const afterGrown = await readKwsparse(await (await call("disk", "GET", alice)).bytes());
+	assert.equal(afterGrown.size, 8 * 2 ** 30);
+	assert.deepEqual(afterGrown.indices, [0, 5, 12, 20]);
+
+	// Restore alice's disk to chunkDisk for the admin/resume assertions below.
+	const restored = await call("disk", "PUT", alice, exportDisk(5), { "if-match": `"${deltaRev3}"` });
+	assert.equal(restored.status, 204);
+	const finalEtag = restored.headers.get("etag")!;
 
 	const result = await call("admin", "GET", admin);
 	assert.equal(result.status, 200);
@@ -147,7 +239,7 @@ test("accounts isolate, restore and delete their data disk; admins can inspect d
 	assert.equal((await call("disk", "GET", alice)).status, 401);
 	const resumed = await session(await call("login", "POST", undefined, { id: "alice", password }), 200);
 	const read = await call("disk", "GET", resumed);
-	assert.equal(read.headers.get("etag"), part2.headers.get("etag"));
+	assert.equal(read.headers.get("etag"), finalEtag);
 	assert.deepEqual(await read.bytes(), await exportDisk(5).bytes());
 
 	const secondSession = await session(await call("login", "POST", undefined, { id: "alice", password }), 200);

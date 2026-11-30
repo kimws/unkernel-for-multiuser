@@ -972,7 +972,7 @@ export class WorkerKernel implements KernelHandle {
 		return this.#skipped;
 	}
 
-	#diskOp(index: number, op: "detach" | "export"): Promise<unknown> {
+	#diskOp(index: number, op: "detach" | "export" | "export-delta"): Promise<unknown> {
 		if (this.#result) return Promise.reject(new Error(`the kernel has exited (${this.#result.reason})`));
 		const id = this.#nextSync++;
 		return new Promise((resolve, reject) => {
@@ -994,9 +994,17 @@ export class WorkerKernel implements KernelHandle {
 	/** Disk `index`'s current content as a kwsparse image in parts (CowDisk.exportParts(); gzipBlob() compresses them). */
 	exportDisk(index: number): Promise<WorkerDiskExport> {
 		const final = this.#diskExports?.find((disk) => disk.index === index);
-		if (final?.image) return Promise.resolve(final.image);
+		if (final?.image && !final.image.delta) return Promise.resolve(final.image);
 		if (final?.error) return Promise.reject(new Error(final.error));
 		return this.#diskOp(index, "export") as Promise<WorkerDiskExport>;
+	}
+
+	/** Disk `index`'s modified/cleared overlay blocks as a kwsparse delta in parts (CowDisk.exportDeltaParts()). */
+	exportDiskDelta(index: number): Promise<WorkerDiskExport> {
+		const final = this.#diskExports?.find((disk) => disk.index === index);
+		if (final?.image?.delta) return Promise.resolve(final.image);
+		if (final?.error) return Promise.reject(new Error(final.error));
+		return this.#diskOp(index, "export-delta") as Promise<WorkerDiskExport>;
 	}
 
 	/** With the profile option: the samples so far (a round trip), or after the exit the worker's last report. */

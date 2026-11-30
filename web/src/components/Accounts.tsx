@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
 	changePassword, deleteAccount, listAccounts, signIn, signOut, signUp,
-	type AccountUser, type AdminAccount,
+	type AccountProgress, type AccountUser, type AdminAccount,
 } from "../accounts.ts";
 import { fmtSize } from "../format.ts";
 import { KW } from "../kw.ts";
@@ -35,41 +35,92 @@ const TrashIcon = () => (
 	</svg>
 );
 
+interface PendingState {
+	label: string;
+	progress?: number | null;
+}
+
+function toPending(step: AccountProgress): PendingState {
+	return typeof step === "string" ? { label: step } : step;
+}
+
 function useAccountAction() {
 	const running = useRef(false);
-	const [pending, setPending] = useState("");
+	const [pending, setPending] = useState<PendingState | null>(null);
+	const [elapsed, setElapsed] = useState(0);
 	const [message, setMessage] = useState("");
 	const [error, setError] = useState("");
+	useEffect(() => {
+		if (!pending) {
+			setElapsed(0);
+			return;
+		}
+		const startedAt = Date.now();
+		setElapsed(0);
+		const timer = setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+		return () => clearInterval(timer);
+	}, [pending !== null]);
 	function clear() {
 		setMessage("");
 		setError("");
 	}
-	async function run(label: string, action: (step: (status: string) => void) => Promise<void>): Promise<boolean> {
+	async function run(label: AccountProgress, action: (step: (status: AccountProgress) => void) => Promise<void>): Promise<boolean> {
 		if (running.current) return false;
 		running.current = true;
 		clear();
-		setPending(label);
+		setPending(toPending(label));
 		try {
-			await action(setPending);
+			await action((next) => setPending(toPending(next)));
 			return true;
 		} catch (reason) {
 			setError(reason instanceof Error ? reason.message : "Account request failed.");
 			return false;
 		} finally {
 			running.current = false;
-			setPending("");
+			setPending(null);
 		}
 	}
-	return { pending, message, setMessage, error, clear, run };
+	return { pending, elapsed, message, setMessage, error, clear, run };
 }
 
 type AccountAction = ReturnType<typeof useAccountAction>;
 
 function ActionStatus({ action }: { action: AccountAction }) {
+	const p = action.pending;
+	const hasBar = p !== null && p.progress !== undefined;
+	const pct = typeof p?.progress === "number" ? Math.max(0, Math.min(100, Math.round(p.progress * 100))) : null;
 	return (
 		<>
 			{action.error && <p className="account-error" role="alert">{action.error}</p>}
-			{(action.pending || action.message) && <p className="account-status" role="status">{action.pending || action.message}</p>}
+			{p && (
+				<div className="account-progress" role="status" aria-live="polite" aria-busy="true">
+					<div className="account-progress-row">
+						<span className="account-spinner" aria-hidden="true" />
+						<span className="account-progress-label">{p.label}</span>
+						{(pct !== null || action.elapsed >= 2) && (
+							<span className="account-progress-meta">
+								{pct !== null ? `${pct}%` : `${action.elapsed}s`}
+							</span>
+						)}
+					</div>
+					{hasBar && (
+						<div
+							className="account-progress-track"
+							role="progressbar"
+							aria-label={p.label}
+							aria-valuemin={0}
+							aria-valuemax={100}
+							aria-valuenow={pct ?? undefined}
+							data-indeterminate={pct === null ? "" : undefined}>
+							<span className="account-progress-fill" style={pct !== null ? { width: `${pct}%` } : undefined} />
+						</div>
+					)}
+					{hasBar && action.elapsed >= 3 && (
+						<p className="account-progress-hint">Saving your disk image… Please keep this tab open until it finishes.</p>
+					)}
+				</div>
+			)}
+			{!p && action.message && <p className="account-status" role="status">{action.message}</p>}
 		</>
 	);
 }
@@ -230,7 +281,7 @@ export function AccountPanel({
 	prepareForDeletion,
 }: {
 	user: AccountUser;
-	saveAndPowerOff: (onStep?: (status: string) => void) => Promise<void>;
+	saveAndPowerOff: (onStep?: (status: AccountProgress) => void) => Promise<void>;
 	stopWithoutSaving: () => Promise<void>;
 	prepareForDeletion: () => Promise<() => void>;
 }) {
@@ -242,6 +293,7 @@ export function AccountPanel({
 	const [activeView, setActiveView] = useState<AccountView | null>(null);
 	const [saveFailedOnce, setSaveFailedOnce] = useState(false);
 	const [confirmDiscard, setConfirmDiscard] = useState(false);
+	const [logoutAction, setLogoutAction] = useState<"save" | "discard" | "export" | null>(null);
 	const [users, setUsers] = useState<AdminAccount[] | null>(null);
 	const action = useAccountAction();
 	const busy = !!action.pending;
@@ -306,30 +358,34 @@ export function AccountPanel({
 
 	function logout() {
 		setConfirmDiscard(false);
-		void action.run("Powering off Linux and saving your data disk…", async (step) => {
+		setLogoutAction("save");
+		void action.run({ label: "Powering off Linux and saving your data disk…", progress: null }, async (step) => {
 			await saveAndPowerOff(step);
-			step("Logging out…");
+			step({ label: "Logging out…", progress: null });
 			await signOut(user.key);
 			location.reload();
 		}).then((ok) => {
+			setLogoutAction(null);
 			if (!ok) setSaveFailedOnce(true);
 		});
 	}
 
 	function forceLogoutWithoutSaving() {
+		setLogoutAction("discard");
 		void action.run("Discarding unsaved changes and logging out…", async () => {
 			await stopWithoutSaving();
 			await signOut(user.key);
 			location.reload();
-		});
+		}).finally(() => setLogoutAction(null));
 	}
 
 	function exportDiskImage() {
-		void action.run("Exporting disk image…", async () => {
+		setLogoutAction("export");
+		void action.run({ label: "Exporting disk image…", progress: null }, async () => {
 			if (!KW.exportData) throw new Error("The data disk is not ready yet.");
 			const exported = await KW.exportData();
 			action.setMessage(`Downloaded ${exported.name} (${fmtSize(exported.bytes)}).`);
-		});
+		}).finally(() => setLogoutAction(null));
 	}
 
 	function remove(event: FormEvent<HTMLFormElement>) {
@@ -424,7 +480,7 @@ export function AccountPanel({
 										<div className="account-logout-backup">
 											<span className="account-hint">Optional local backup before logging out:</span>
 											<button className="btn" id="account-logout-export" type="button" disabled={busy} onClick={exportDiskImage}>
-												Download disk image (.kwsparse.gz)
+												{logoutAction === "export" ? "Exporting…" : "Download disk image (.kwsparse.gz)"}
 											</button>
 										</div>
 										<div className="account-actions">
@@ -433,7 +489,7 @@ export function AccountPanel({
 												Log out without saving…
 											</button>
 											<button ref={logoutBtnRef} className="btn btn-primary" id="account-logout-confirm" type="button" disabled={busy} onClick={logout}>
-												{saveFailedOnce ? "Retry save & log out" : "Save & log out"}
+												{logoutAction === "save" ? "Saving…" : saveFailedOnce ? "Retry save & log out" : "Save & log out"}
 											</button>
 										</div>
 									</>
@@ -445,7 +501,7 @@ export function AccountPanel({
 										<div className="account-actions">
 											<button className="btn" type="button" disabled={busy} onClick={() => setConfirmDiscard(false)}>Back</button>
 											<button className="btn btn-danger" id="account-logout-discard-confirm" type="button" disabled={busy} onClick={forceLogoutWithoutSaving}>
-												Discard changes &amp; log out
+												{logoutAction === "discard" ? "Logging out…" : "Discard changes & log out"}
 											</button>
 										</div>
 									</div>

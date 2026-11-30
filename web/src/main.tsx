@@ -11,7 +11,7 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { acquireDiskLock } from "./data.ts";
-import { getDisk, loadAccount, type AccountSession, type AccountUser } from "./accounts.ts";
+import { getDisk, loadAccount, type AccountProgress, type AccountSession, type AccountUser } from "./accounts.ts";
 import { AccountGate, AccountPanel } from "./components/Accounts.tsx";
 import { App } from "./components/App.tsx";
 import { readConfig } from "./config.ts";
@@ -79,7 +79,7 @@ const ui = createUi(cfg);
 KW.ui = ui;
 let accountEnding = false;
 let accountRuntime: import("./boot.ts").AccountRuntime | undefined;
-const saveAndPowerOff = (onStep?: (status: string) => void) => {
+const saveAndPowerOff = (onStep?: (status: AccountProgress) => void) => {
 	accountEnding = true;
 	return accountRuntime?.saveAndPowerOff(onStep) ?? Promise.resolve();
 };

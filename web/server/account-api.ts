@@ -2,7 +2,7 @@
 // Copyright (C) 2026 unkernel contributors
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
-import { clearStagedUpload, putImage } from "./account-images.ts";
+import { clearStagedUpload, patchImage, putImage } from "./account-images.ts";
 import { AccountError, AccountStore, SESSION_MAX_AGE, defaultAccountState } from "./account-store.ts";
 
 const PREFIX = "/api/accounts/";
@@ -143,7 +143,7 @@ function loginAttempt(id: string): void {
 
 const methods: Record<string, readonly string[]> = {
 	session: ["GET"], signup: ["POST"], login: ["POST"], password: ["POST"], logout: ["POST"], delete: ["POST"],
-	disk: ["GET", "PUT"], admin: ["GET"],
+	disk: ["GET", "PUT", "PATCH"], admin: ["GET"],
 };
 
 export function accountApi(req: Request, url = new URL(req.url)): Promise<Response> {
@@ -213,6 +213,10 @@ async function route(req: Request, url: URL): Promise<Response> {
 	}
 	if (req.method === "PUT") {
 		const image = await putImage(store, account, req);
+		return empty(tag(image.revision));
+	}
+	if (req.method === "PATCH") {
+		const image = await patchImage(store, account, req);
 		return empty(tag(image.revision));
 	}
 	const result = store.openImage(account);

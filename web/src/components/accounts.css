@@ -115,6 +115,90 @@
 	color: var(--color-fg);
 }
 .account-error { color: var(--color-fg); border-inline-start: 3px solid var(--color-danger, #e5484d); padding-inline-start: 8px; }
+
+.account-progress {
+	display: grid;
+	gap: 8px;
+	padding: 12px 14px;
+	border: 1px solid var(--color-line-strong);
+	border-radius: 10px;
+	background: var(--color-bg);
+}
+
+.account-progress-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+
+.account-spinner {
+	flex: none;
+	width: 15px;
+	height: 15px;
+	border-radius: 50%;
+	border: 2px solid var(--color-line-strong);
+	border-top-color: var(--color-accent, var(--color-fg));
+	animation: account-spin .8s linear infinite;
+}
+
+.account-progress-label {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: .875rem;
+	font-weight: 550;
+	line-height: 1.4;
+	color: var(--color-fg);
+	overflow-wrap: anywhere;
+}
+
+.account-progress-meta {
+	flex: none;
+	font-size: .8125rem;
+	font-variant-numeric: tabular-nums;
+	color: var(--color-muted);
+}
+
+.account-progress-track {
+	position: relative;
+	height: 6px;
+	overflow: hidden;
+	border-radius: 999px;
+	background: var(--color-line);
+}
+
+.account-progress-fill {
+	position: absolute;
+	inset: 0 auto 0 0;
+	border-radius: inherit;
+	background: var(--color-accent, var(--color-fg));
+	transition: width .2s ease-out;
+}
+
+.account-progress-track[data-indeterminate] .account-progress-fill {
+	width: 38%;
+	animation: account-progress-slide 1.25s ease-in-out infinite;
+}
+
+.account-progress-hint {
+	font-size: .75rem;
+	line-height: 1.4;
+	color: var(--color-muted);
+}
+
+@keyframes account-spin {
+	to { transform: rotate(360deg); }
+}
+
+@keyframes account-progress-slide {
+	from { left: -38%; }
+	to { left: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.account-spinner { animation-duration: 2.5s; }
+	.account-progress-track[data-indeterminate] .account-progress-fill { animation-duration: 3s; }
+}
 .account-logout-backup {
 	display: flex;
 	align-items: center;

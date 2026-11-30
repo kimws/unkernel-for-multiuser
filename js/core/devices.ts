@@ -74,8 +74,8 @@ export interface DataDiskSpec extends SpecCommon {
 	template: Uint8Array | "bundled";
 	/** "persistent" (default), "snapshot" (copy a saved browser disk if present) or "memory" (start from the template). */
 	mode?: "persistent" | "snapshot" | "memory";
-	/** Keep an export of this disk on the worker owner after the kernel exits. */
-	exportOnExit?: boolean;
+	/** Keep an export of this disk on the worker owner after the kernel exits ("delta" exports only changed overlay blocks). */
+	exportOnExit?: boolean | "delta";
 	/** Store name and format version (default "kwdata", "v1"). */
 	name?: string;
 	version?: string;

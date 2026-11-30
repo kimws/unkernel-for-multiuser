@@ -45,7 +45,7 @@
 // differs, since the restored kernel's caches would not match it.
 
 import type { Kernel } from "./kernel.ts";
-import { isZeroBlock, kwsparseHeader, type KwsparseImage } from "./kwsparse.ts";
+import { isZeroBlock, kwsparseDeltaHeader, kwsparseHeader, type KwsparseImage } from "./kwsparse.ts";
 
 export const IRQ_BLOCK = 3;
 
@@ -981,6 +981,35 @@ export class CowDisk implements BlockDevice {
 		}
 		const head = kwsparseHeader(this.size, BLOCK, indices) as Uint8Array<ArrayBuffer>;
 		return { size: this.size, blocks: indices.length, parts: [head, ...parts], writeSeq };
+	}
+
+	/**
+	 * Export only the overlay blocks modified or zeroed in memory since open, as
+	 * an uncompressed kwsparse delta (KWSPARD1). Only valid for memory-only
+	 * overlays over a non-zero base (where `this.mem` retains every change).
+	 */
+	exportDeltaParts({ batch = 256 }: { batch?: number } = {}): { size: number; blocks: number; cleared: number; parts: BlobPart[]; writeSeq: number; delta: true } {
+		if (this.store || this.base.zero) throw new Error("delta export needs a memory-only overlay over a sparse base");
+		const writeSeq = this.writeSeq;
+		const sorted = [...this.mem.keys()].sort((a, b) => a - b);
+		const setIndices: number[] = [], clearIndices: number[] = [], parts: BlobPart[] = [];
+		for (let i = 0; i < sorted.length; i += batch) {
+			const list: Uint8Array<ArrayBuffer>[] = [];
+			const end = Math.min(i + batch, sorted.length);
+			for (let j = i; j < end; j++) {
+				const b = sorted[j]!;
+				const v = this.mem.get(b);
+				if (!v || v === ZERO || !v.length || isZeroBlock(v)) {
+					clearIndices.push(b);
+				} else {
+					setIndices.push(b);
+					list.push(v.slice() as Uint8Array<ArrayBuffer>);
+				}
+			}
+			if (list.length) parts.push(new Blob(list));
+		}
+		const head = kwsparseDeltaHeader(this.size, BLOCK, setIndices, clearIndices) as Uint8Array<ArrayBuffer>;
+		return { size: this.size, blocks: setIndices.length, cleared: clearIndices.length, parts: [head, ...parts], writeSeq, delta: true };
 	}
 }
 

@@ -15,7 +15,7 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { CowDisk, HttpBase, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
 import { snapshotDiskMismatch } from "../js/core/snapshot.ts";
-import { decodeKwsparse, encodeKwsparse, readKwsparse } from "../js/core/kwsparse.ts";
+import { decodeKwsparse, decodeKwsparseDelta, encodeKwsparse, encodeKwsparseDelta, readKwsparse } from "../js/core/kwsparse.ts";
 import { IRQ_SYNC, Kernel } from "../js/core/kernel.ts";
 import { FileDisk, createImageFromKwsparse } from "../js/node/disk.ts";
 
@@ -350,6 +350,34 @@ test("kwsparse round trip (zero blocks dropped, gzip, validation)", async () => 
 	const base = SparseBase.fromKwsparse(img);
 	assert.deepEqual(base.read(7 * B, B), rnd(7));
 	assert.deepEqual(base.read(6 * B, B), new Uint8Array(B));
+});
+
+test("kwsparse delta round trip and CowDisk.exportDeltaParts", async () => {
+	const baseRaw = encodeKwsparse({ size: 64 * B, blocks: [[1, fill(1)], [2, fill(2)], [10, fill(10)]] });
+	const base = SparseBase.fromKwsparse(decodeKwsparse(baseRaw));
+	const d = new CowDisk(base);
+	await wr(d, 2 * B, fill(22)); // overwrite existing base block
+	await wr(d, 5 * B, fill(5));  // write new block
+	await d.discard(10 * B, B);   // clear existing base block
+
+	const exported = d.exportDeltaParts();
+	assert.equal(exported.delta, true);
+	assert.equal(exported.blocks, 2);
+	assert.equal(exported.cleared, 1);
+	const bytes = new Uint8Array(await new Blob(exported.parts).arrayBuffer());
+	const delta = decodeKwsparseDelta(bytes);
+	assert.equal(delta.size, 64 * B);
+	assert.deepEqual(delta.setIndices, [2, 5]);
+	assert.deepEqual(delta.clearIndices, [10]);
+	assert.deepEqual(delta.block(0), fill(22));
+	assert.deepEqual(delta.block(1), fill(5));
+
+	// Zero block in set promotes to clear; bad magic and overlapping indices rejected.
+	const encoded = encodeKwsparseDelta({ size: 16 * B, set: [[3, new Uint8Array(B)], [1, fill(9)]], clear: [7] });
+	const decoded = decodeKwsparseDelta(encoded);
+	assert.deepEqual(decoded.setIndices, [1]);
+	assert.deepEqual(decoded.clearIndices, [3, 7]);
+	assert.throws(() => decodeKwsparseDelta(encoded.subarray(0, encoded.length - 1)), /expected/);
 });
 
 function fakeKernel(disks: ConstructorParameters<typeof Kernel>[0]["disks"]) {

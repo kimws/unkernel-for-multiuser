@@ -144,14 +144,77 @@ function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
 	});
 }
 
+function putDiskWithXhr(
+	method: "PUT" | "PATCH",
+	url: string,
+	headers: Record<string, string>,
+	body: Blob,
+	signal?: AbortSignal,
+	onUploadBytes?: (loaded: number) => void,
+	onUploadDone?: () => void,
+): Promise<{ status: number; etag: string | null }> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+			return;
+		}
+		const xhr = new XMLHttpRequest();
+		const cleanup = () => signal?.removeEventListener("abort", onAbort);
+		const onAbort = () => {
+			xhr.abort();
+			reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+		xhr.open(method, url);
+		xhr.responseType = "text";
+		for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+		if (onUploadBytes) {
+			xhr.upload.onprogress = (e) => {
+				if (e.lengthComputable || e.loaded > 0) onUploadBytes(Math.min(e.loaded, body.size));
+			};
+		}
+		if (onUploadDone) {
+			xhr.upload.onload = () => {
+				onUploadBytes?.(body.size);
+				onUploadDone();
+			};
+		}
+		xhr.onload = () => {
+			cleanup();
+			if (xhr.status >= 200 && xhr.status < 300) {
+				resolve({ status: xhr.status, etag: xhr.getResponseHeader("ETag") });
+				return;
+			}
+			let message = `Account request failed (HTTP ${xhr.status}).`;
+			try {
+				const parsed = JSON.parse(xhr.responseText) as { message?: unknown } | null;
+				if (typeof parsed?.message === "string") message = parsed.message;
+			} catch {}
+			reject(new AccountError(xhr.status, message));
+		};
+		xhr.onerror = () => {
+			cleanup();
+			reject(new TypeError("Network error while uploading disk image."));
+		};
+		xhr.onabort = () => {
+			cleanup();
+			reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+		};
+		xhr.send(body);
+	});
+}
+
 async function putDiskSlice(
+	method: "PUT" | "PATCH",
 	key: string,
 	body: Blob,
 	revision: string,
 	nextRevision: string,
 	signal?: AbortSignal,
 	chunk?: { id: string; offset: number; final: boolean },
-): Promise<Response> {
+	onUploadBytes?: (loaded: number) => void,
+	onUploadDone?: () => void,
+): Promise<string> {
 	const headers: Record<string, string> = {
 		...accountHeaders(key),
 		"Content-Type": "application/gzip",
@@ -165,7 +228,13 @@ async function putDiskSlice(
 	}
 	for (let attempt = 0; ; attempt++) {
 		try {
-			return await request("disk", { method: "PUT", headers, body, signal });
+			if (typeof XMLHttpRequest === "function" && (onUploadBytes || onUploadDone)) {
+				const res = await putDiskWithXhr(method, BASE + "disk", headers, body, signal, onUploadBytes, onUploadDone);
+				if (!res.etag) throw new Error("The server response is missing the disk revision.");
+				return res.etag;
+			}
+			const response = await request("disk", { method, headers, body, signal });
+			return diskRevision(response);
 		} catch (err) {
 			if (signal?.aborted || attempt >= RETRY_DELAYS_MS.length || !isTransientUploadError(err)) throw err;
 			// A chunked session that expired (e.g. server restarted) must restart from offset 0.
@@ -178,37 +247,51 @@ async function putDiskSlice(
 }
 
 export interface SaveDiskOptions {
+	method?: "PUT" | "PATCH";
 	nextRevision?: string;
 	signal?: AbortSignal;
 	onProgress?: (sentBytes: number, totalBytes: number) => void;
+	onVerifying?: () => void;
 }
+
+export type AccountProgress = string | {
+	label: string;
+	/** 0..1 for determinate progress, null for an active indeterminate bar. */
+	progress?: number | null;
+};
 
 export async function saveDisk(key: string, blob: Blob, revision: string, options: SaveDiskOptions = {}): Promise<string> {
 	const currentId = /^"([a-f0-9-]{36}|0)"$/.exec(revision)?.[1];
 	let nextRevision = options.nextRevision ?? newDiskRevisionId();
 	if (nextRevision === currentId) nextRevision = newDiskRevisionId();
-	const { signal, onProgress } = options;
+	const method = options.method ?? "PUT";
+	const { signal, onProgress, onVerifying } = options;
 	onProgress?.(0, blob.size);
 	if (blob.size <= DISK_CHUNK_BYTES) {
-		const response = await putDiskSlice(key, blob, revision, nextRevision, signal);
+		const etag = await putDiskSlice(
+			method, key, blob, revision, nextRevision, signal, undefined,
+			onProgress ? (loaded) => onProgress(loaded, blob.size) : undefined,
+			onVerifying,
+		);
 		onProgress?.(blob.size, blob.size);
-		return diskRevision(response);
+		return etag;
 	}
 	for (let restart = 0; ; restart++) {
 		const uploadId = newDiskRevisionId();
 		try {
-			let lastResponse: Response | undefined;
+			let lastRevision = revision;
 			for (let offset = 0; offset < blob.size; offset += DISK_CHUNK_BYTES) {
 				const end = Math.min(offset + DISK_CHUNK_BYTES, blob.size);
 				const final = end >= blob.size;
-				lastResponse = await putDiskSlice(key, blob.slice(offset, end, "application/gzip"), revision, nextRevision, signal, {
-					id: uploadId,
-					offset,
-					final,
-				});
+				lastRevision = await putDiskSlice(
+					method, key, blob.slice(offset, end, "application/gzip"), revision, nextRevision, signal,
+					{ id: uploadId, offset, final },
+					onProgress ? (loaded) => onProgress(Math.min(offset + loaded, end), blob.size) : undefined,
+					final ? onVerifying : undefined,
+				);
 				onProgress?.(end, blob.size);
 			}
-			return diskRevision(lastResponse!);
+			return lastRevision;
 		} catch (err) {
 			if (restart < 2 && err instanceof AccountError && err.status === 409 && /expired/i.test(err.message)) {
 				await waitMs(600, signal);
